@@ -98,6 +98,7 @@ file).
 | `Plugin.EnableTrade` | `true` | `false`: the trade tab lists nobody and trade requests are ignored. |
 | `Plugin.RequireHasMod` | `true` | Only open the window for a player whose client has reported the mod. Set `false` if the window never opens although the mod is installed. |
 | `Plugin.LogActions` | `false` | Write every shop action (the command issued for the player) to the plugin log. |
+| `Plugin.HideEmptyKits` | `true` | The stash view lists only kits the player holds at least one of. `false` lists every kit in ArkShop's config, including those at 0. Takes effect the next time the player's kits are sent (opening the shop, buying or redeeming a kit). |
 
 A wrong value keeps its default (or the nearest allowed value) and logs a warning. A file that can't be
 read leaves the previous settings in place; at server start the shop window then stays empty until a

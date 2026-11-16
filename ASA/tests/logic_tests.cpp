@@ -41,7 +41,7 @@ static void TestSettings()
 	CHECK(defaults.chunk_size == kDefaultChunkSize);
 	CHECK(defaults.ui_config.at("GetChunkSize") == kDefaultChunkSize);
 	CHECK(defaults.min_action_interval_ms == kDefaultMinActionIntervalMs);
-	CHECK(defaults.enable_trade && defaults.require_has_mod && !defaults.log_actions);
+	CHECK(defaults.enable_trade && defaults.require_has_mod && !defaults.log_actions && defaults.hide_empty_kits);
 	CHECK(defaults.warnings.empty());
 
 	const Settings set = ParseSettings(Json(R"({
@@ -49,11 +49,11 @@ static void TestSettings()
 		"ShopName": "Shop",
 		"OverrideLabels": [ { "BuyLabel": "Buy" } ],
 		"GetChunkSize": 20000,
-		"Plugin": { "MinActionIntervalMs": 0, "EnableTrade": false, "RequireHasMod": false, "LogActions": true }
+		"Plugin": { "MinActionIntervalMs": 0, "EnableTrade": false, "RequireHasMod": false, "LogActions": true, "HideEmptyKits": false }
 	})"));
 	CHECK(set.chunk_size == 20000);
 	CHECK(set.min_action_interval_ms == 0);
-	CHECK(!set.enable_trade && !set.require_has_mod && set.log_actions);
+	CHECK(!set.enable_trade && !set.require_has_mod && set.log_actions && !set.hide_empty_kits);
 	CHECK(!set.ui_config.contains("Plugin"));
 	CHECK(set.ui_config.at("UiKey") == "F1");
 	CHECK(set.ui_config.at("OverrideLabels").size() == 1);
@@ -187,6 +187,23 @@ static void TestPlayerStrings()
 	CHECK(TradePlayersJson({}) == R"({"Players":[]})");
 	CHECK(TradePlayersJson({ { "Bob \"B\"", "Tribe 1", "0002abc", "123" } })
 		== R"({"Players":[{"Name":"Bob \"B\"","PlayerId":"123","SteamId":"0002abc","Tribe":"Tribe 1"}]})");
+
+	// Stash: kits held at 0 (or below) are dropped, everything else is kept.
+	CHECK(StashWithoutEmptyKits(R"({"a":{"Amount":2},"b":{"Amount":0},"c":{"Amount":-1},"d":{"Amount":1}})")
+		== R"({"a":{"Amount":2},"d":{"Amount":1}})");
+	CHECK(StashWithoutEmptyKits(R"({"a":{"Amount":0}})") == "{}");
+	CHECK(StashWithoutEmptyKits("{}") == "{}");
+	// Nothing to remove: the text comes back exactly as given.
+	CHECK(StashWithoutEmptyKits(R"({ "a" : {"Amount":3} })") == R"({ "a" : {"Amount":3} })");
+	// Entries without a numeric Amount are left alone.
+	CHECK(StashWithoutEmptyKits(R"({"a":{},"b":{"Amount":"0"},"c":5,"d":{"Amount":0}})")
+		== R"({"a":{},"b":{"Amount":"0"},"c":5})");
+	// Not a JSON object: unchanged.
+	CHECK(StashWithoutEmptyKits("") == "");
+	CHECK(StashWithoutEmptyKits("not json") == "not json");
+	CHECK(StashWithoutEmptyKits("[1,2]") == "[1,2]");
+	// Non-ASCII kit names survive.
+	CHECK(StashWithoutEmptyKits("{\"k\xC3\xA9\":{\"Amount\":1},\"z\":{\"Amount\":0}}") == "{\"k\xC3\xA9\":{\"Amount\":1}}");
 }
 
 static void TestLimiter()
@@ -256,6 +273,7 @@ static void CheckFile(const std::string& path, bool shipped)
 		CHECK(settings.enable_trade);
 		CHECK(settings.require_has_mod);
 		CHECK(!settings.log_actions);
+		CHECK(settings.hide_empty_kits);
 	}
 }
 

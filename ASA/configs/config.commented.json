@@ -45,6 +45,10 @@
     "RequireHasMod": true,
 
     // true: write every shop action (the command issued for the player) to the plugin log.
-    "LogActions": false
+    "LogActions": false,
+
+    // true: the stash view lists only kits the player holds at least one of. false: every kit in
+    // ArkShop's config is listed, including those with an amount of 0.
+    "HideEmptyKits": true
   }
 }

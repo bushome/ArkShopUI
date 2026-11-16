@@ -1022,7 +1022,8 @@ extern "C" __declspec(dllexport) bool UpdatePoints(const FString& eos_id, int po
 }
 
 // Shows the player's kits in their shop window. kitdata is the player's kit list as ArkShop stores
-// it, e.g. {"starter":{"Amount":2}}. ArkShop passes it by value.
+// it, e.g. {"starter":{"Amount":2}}. ArkShop passes it by value. With Plugin.HideEmptyKits the
+// kits the player holds none of are left out, so the stash view lists only kits they can redeem.
 extern "C" __declspec(dllexport) bool PlayerKits(const FString& eos_id, FString kitdata)
 {
 	try
@@ -1033,6 +1034,8 @@ extern "C" __declspec(dllexport) bool PlayerKits(const FString& eos_id, FString 
 		const Player player = FindPlayer(eos_id, *binding);
 		if (player.buff == nullptr)
 			return false;
+		if (g_state.settings.hide_empty_kits)
+			kitdata = ToFString(ShopUi::StashWithoutEmptyKits(kitdata.ToStringUTF8()));
 		CallString(player.buff, *binding, ShopUi::kGetKitsStashReturn, kitdata);
 		return true;
 	}

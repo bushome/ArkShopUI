@@ -40,6 +40,7 @@ namespace ShopUi
 		bool enable_trade = true;                                 // Plugin.EnableTrade
 		bool require_has_mod = true;                              // Plugin.RequireHasMod
 		bool log_actions = false;                                 // Plugin.LogActions
+		bool hide_empty_kits = true;                              // Plugin.HideEmptyKits
 
 		std::vector<std::string> warnings;
 	};
@@ -106,6 +107,7 @@ namespace ShopUi
 				settings.enable_trade = ReadBool(*plugin, "EnableTrade", true, settings.warnings);
 				settings.require_has_mod = ReadBool(*plugin, "RequireHasMod", true, settings.warnings);
 				settings.log_actions = ReadBool(*plugin, "LogActions", false, settings.warnings);
+				settings.hide_empty_kits = ReadBool(*plugin, "HideEmptyKits", true, settings.warnings);
 			}
 		}
 		return settings;
@@ -232,6 +234,31 @@ namespace ShopUi
 		nlohmann::json out = nlohmann::json::object();
 		out["Players"] = std::move(list);
 		return out.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+	}
+
+	// The player's kit list without the kits they hold none of, for the stash view. ArkShop writes
+	// every configured kit into the list (amount 0 for kits not held), and the mod shows each entry.
+	// Only entries whose "Amount" is a number of 0 or less are removed; anything else is kept as it
+	// is. Text that is not a JSON object, or a list with nothing to remove, is returned unchanged.
+	inline std::string StashWithoutEmptyKits(const std::string& raw)
+	{
+		nlohmann::json kits = nlohmann::json::parse(raw, nullptr, false);
+		if (kits.is_discarded() || !kits.is_object())
+			return raw;
+		bool removed = false;
+		for (auto it = kits.begin(); it != kits.end();)
+		{
+			const nlohmann::json& entry = it.value();
+			const auto amount = entry.is_object() ? entry.find("Amount") : entry.end();
+			if (entry.is_object() && amount != entry.end() && amount->is_number() && amount->get<double>() <= 0)
+			{
+				it = kits.erase(it);
+				removed = true;
+			}
+			else
+				++it;
+		}
+		return removed ? kits.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace) : raw;
 	}
 
 	// --------------------------------------------------------------------------------------------
