@@ -1,0 +1,12 @@
+{
+  "UiKey": "F3",
+  "HideBuffIcon": false,
+  "HideMultiUse": false,
+  "GetChunkSize": 30000,
+  "Plugin": {
+    "MinActionIntervalMs": 150,
+    "EnableTrade": true,
+    "RequireHasMod": true,
+    "LogActions": false
+  }
+}

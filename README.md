@@ -1,0 +1,24 @@
+```
+  ___       _    _____ _                 _   _ _____
+ / _ \     | |  /  ___| |               | | | |_   _|        .-----------------.
+/ /_\ \_ __| | _\ `--.| |__   ___  _ __ | | | | | |          |  SHOP      [x]  |
+|  _  | '__| |/ /`--. \ '_ \ / _ \| '_ \| | | | | |          |-----------------|
+| | | | |  |   </\__/ / | | | (_) | |_) | |_| |_| |_         | [] [] [] [] []  |
+\_| |_/_|  |_|\_\____/|_| |_|\___/| .__/ \___/ \___/         | [] [] [] [] []  |
+                                  | |                        |  points: 9032   |
+                                  |_|                        '-----------------'
+```
+
+Server plugin that connects [ArkShop](https://github.com/ArkServerApi/ASA-Plugins) to the in-game shop
+window of the MX-E Ark Shop UI mod. ArkShop looks for a plugin of this name to open a player's shop
+window and to keep the points and kits shown in it current; the mod reports what the player clicks.
+This plugin passes each on to the other, and gives the mod the shop content from ArkShop's config. It
+is built from source, so it works with a self-built ArkShop.
+
+**Status: in use on the live cluster.** Every feature tested in game: shop window (hotkey and `/shop`), buy item, buy kit, redeem, sell, trade, points, reload. Private use on the owner's own servers; not published.
+
+| Folder | Game | Server API | Player key |
+|---|---|---|---|
+| [`ASA`](ASA/README.md) | ARK: Survival Ascended | [AsaApi](https://github.com/ArkServerApi/AsaApi) (shared checkout through `AsaApiDir`) | EOS ID |
+
+There is no ASE version: the mod it talks to is an ASA mod.

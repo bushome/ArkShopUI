@@ -1,0 +1,1114 @@
+// ArkShopUI - connects ArkShop to the in-game shop window of the Ark Shop UI mod (/FC_ArkShopUI/).
+//
+// ArkShop looks for a plugin of this name and calls six functions in it (bottom of this file) to
+// open a player's shop window and to keep the points and kits shown in it current. The mod in turn
+// reports what the player does in the window (buy, redeem, sell, trade, open by hotkey) through
+// remote calls on a buff every player character carries. This plugin sits between the two:
+//
+//   ArkShop -> mod   The six exported functions call the matching function on the player's buff.
+//   mod -> ArkShop   One hook on UObject::ProcessEvent sees the remote calls arrive. Each becomes
+//                    the chat command the player could have typed (/buy, /buykit, /kit, /sell,
+//                    /trade, /shop), handed to the server API's chat command dispatch, so ArkShop
+//                    applies its own rules and answers through the six functions.
+//   shop content     ArkShop's Kits, ShopItems and SellItems plus this plugin's config.json are
+//                    given to the mod's world singleton as one JSON string. The mod sends it on to
+//                    the clients itself.
+//
+// The mod's classes and functions are found by name once the map has loaded, and their parameter
+// layout is compared with the one this file was written against (ShopUiLogic.h). If a mod update
+// changed it the plugin stays off and says so in the log, and ArkShop falls back to chat output.
+//
+// Everything that touches the game runs on the game thread: the one-second timer, console and RCON
+// commands, the remote calls, and ArkShop's calls. Calls arriving on another thread are refused.
+
+#include "API/ARK/Ark.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cstdint>
+#include <fstream>
+#include <memory>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "PermissionsApi.h"
+#include "ShopUiLogic.h"
+
+#ifndef PROJECT_NAME
+#define PROJECT_NAME "ArkShopUI"
+#endif
+
+namespace
+{
+	using ShopUi::Fn;
+
+	constexpr const char* kTimerId = PROJECT_NAME "_Timer";
+	constexpr const char* kChatCallbackId = PROJECT_NAME "_Chat";
+	constexpr const char* kReloadCommand = PROJECT_NAME ".Reload";
+	constexpr const char* kStatusCommand = PROJECT_NAME ".Status";
+
+	constexpr const char* kModPath = "/FC_ArkShopUI/";
+	constexpr const char* kBuffClassName = "ArkShopUI_Buff_FCAS_C";
+	constexpr const char* kSingletonClassName = "ArkShopUI_CCA_FCAS_C";
+	constexpr const char* kHasModProperty = "HasMod";
+
+	constexpr const char* kHookProcessEvent = "UObject.ProcessEvent(UFunction*,void*)";
+	constexpr const char* kFnGetPathName = "UObjectBaseUtility.GetPathName(UObject*)";
+
+	constexpr std::uint64_t kPropertyFlagParm = 0x80;   // the property is a function parameter
+
+	// ------------------------------------------------------------------------------------------
+	// Engine layout. Every offset and function is asked for once while the plugin loads: the
+	// server API refuses to load a plugin that asks for a missing one during Plugin_Init, whereas
+	// asking later would stop the server.
+	// ------------------------------------------------------------------------------------------
+
+	struct Offsets
+	{
+		DWORD64 object_class = 0;        // UObjectBase.ClassPrivate          UClass*
+		DWORD64 object_name = 0;         // UObjectBase.NamePrivate           FName
+		DWORD64 struct_children = 0;     // UStruct.Children                  UField*   (functions)
+		DWORD64 struct_properties = 0;   // UStruct.ChildProperties           FField*   (properties)
+		DWORD64 ufield_next = 0;         // UField.Next                       UField*
+		DWORD64 ffield_next = 0;         // FField.Next                       FField*
+		DWORD64 ffield_name = 0;         // FField.NamePrivate                FName
+		DWORD64 property_size = 0;       // FProperty.ElementSize             int32
+		DWORD64 property_flags = 0;      // FProperty.PropertyFlags           uint64
+		DWORD64 property_offset = 0;     // FProperty.Offset_Internal         int32
+	};
+	Offsets g_off;
+
+	DWORD64 OffsetOf(const char* name)
+	{
+		return GetAddress(static_cast<const void*>(nullptr), std::string(name));
+	}
+
+	void RequireSymbols()
+	{
+		g_off.object_class = OffsetOf("UObjectBase.ClassPrivate");
+		g_off.object_name = OffsetOf("UObjectBase.NamePrivate");
+		g_off.struct_children = OffsetOf("UStruct.Children");
+		g_off.struct_properties = OffsetOf("UStruct.ChildProperties");
+		g_off.ufield_next = OffsetOf("UField.Next");
+		g_off.ffield_next = OffsetOf("FField.Next");
+		g_off.ffield_name = OffsetOf("FField.NamePrivate");
+		g_off.property_size = OffsetOf("FProperty.ElementSize");
+		g_off.property_flags = OffsetOf("FProperty.PropertyFlags");
+		g_off.property_offset = OffsetOf("FProperty.Offset_Internal");
+
+		// Used later through the API headers.
+		const char* fields[] = {
+			"APrimalCharacter.Buffs",
+			"AShooterPlayerController.LastChatMessageTime",
+			"UWorld.PlayerControllerList",
+			"AController.PlayerState",
+			"AShooterPlayerState.MyTribeData",
+			"FTribeData.TribeID",
+			"FTribeData.MembersPlayerDataID",
+			"FTribeData.TribeName",
+		};
+		for (const char* field : fields)
+			(void)OffsetOf(field);
+
+		const char* functions[] = {
+			kHookProcessEvent,
+			kFnGetPathName,
+			"Global.GetObjectsOfClass(UClass*,TArray<UObject*,TSizedDefaultAllocator<32>>&,bool,EObjectFlags,EInternalObjectFlags)",
+			"AShooterPlayerController.ServerSendChatMessage_Implementation(FString&,EChatSendMode::Type,int)",
+			"AShooterPlayerController.BaseGetPlayerCharacter()",
+			"AShooterPlayerController.GetUniqueNetIdAsString()",
+			"AShooterPlayerController.GetPlayerCharacterName()",
+			"AShooterPlayerController.GetLinkedPlayerID()",
+			"AShooterPlayerState.IsInTribe()",
+		};
+		for (const char* function : functions)
+			(void)GetAddress(std::string(function));
+	}
+
+	template <typename T>
+	T& At(const void* base, DWORD64 offset)
+	{
+		return *reinterpret_cast<T*>(reinterpret_cast<std::uintptr_t>(base) + offset);
+	}
+
+	std::string NameAt(const void* base, DWORD64 offset)
+	{
+		return At<FName>(base, offset).ToString().ToStringUTF8();
+	}
+
+	std::string ObjectName(const void* object)
+	{
+		return object != nullptr ? NameAt(object, g_off.object_name) : std::string("None");
+	}
+
+	std::string ObjectPath(UObject* object)
+	{
+		if (object == nullptr)
+			return "None";
+		FString path;
+		NativeCall<FString*, FString*, const UObject*>(object, kFnGetPathName, &path, nullptr);
+		return path.ToStringUTF8();
+	}
+
+	const UClass* ClassOf(const void* object)
+	{
+		return At<UClass*>(object, g_off.object_class);
+	}
+
+	FString ToFString(const std::string& utf8)
+	{
+		return FString(AsaApi::Tools::Utf8Decode(utf8));
+	}
+
+	// ------------------------------------------------------------------------------------------
+	// The mod, as found on this server
+	// ------------------------------------------------------------------------------------------
+
+	struct Binding
+	{
+		UClass* buff_class = nullptr;
+		UClass* singleton_class = nullptr;
+		UFunction* fn[ShopUi::kFnCount] = {};
+		int has_mod_offset = -1;
+	};
+
+	// The parameters of a function, or the properties of a class, as the engine describes them.
+	std::vector<ShopUi::Param> ListFields(const void* owner, bool parameters_only)
+	{
+		std::vector<ShopUi::Param> out;
+		int guard = 0;
+		for (void* field = At<void*>(owner, g_off.struct_properties); field != nullptr && guard < 4096;
+			field = At<void*>(field, g_off.ffield_next), ++guard)
+		{
+			if (parameters_only && (At<std::uint64_t>(field, g_off.property_flags) & kPropertyFlagParm) == 0)
+				continue;
+			ShopUi::Param param;
+			param.name = NameAt(field, g_off.ffield_name);
+			param.offset = At<int>(field, g_off.property_offset);
+			param.size = At<int>(field, g_off.property_size);
+			out.push_back(std::move(param));
+		}
+		return out;
+	}
+
+	std::unordered_map<std::string, UFunction*> ListFunctions(const UClass* the_class)
+	{
+		std::unordered_map<std::string, UFunction*> out;
+		const UClass* function_class = UFunction::StaticClass();
+		int guard = 0;
+		for (void* field = At<void*>(the_class, g_off.struct_children); field != nullptr && guard < 8192;
+			field = At<void*>(field, g_off.ufield_next), ++guard)
+		{
+			if (ClassOf(field) == function_class)
+				out.emplace(ObjectName(field), static_cast<UFunction*>(field));
+		}
+		return out;
+	}
+
+	enum class BindResult { NotLoadedYet, Mismatch, Bound };
+
+	// Looks for the mod's two classes among the loaded classes and checks every function this
+	// plugin uses. Game thread only.
+	BindResult TryBind(std::unique_ptr<Binding>& out, std::vector<std::string>& problems)
+	{
+		auto binding = std::make_unique<Binding>();
+
+		TArray<UObject*> classes;
+		Globals::GetObjectsOfClass(UClass::StaticClass(), classes, true, EObjectFlags::RF_ClassDefaultObject,
+			EInternalObjectFlags::Garbage);
+		for (UObject* object : classes)
+		{
+			if (object == nullptr)
+				continue;
+			const std::string name = ObjectName(object);
+			const bool is_buff = name == kBuffClassName;
+			if (!is_buff && name != kSingletonClassName)
+				continue;
+			if (ObjectPath(object).find(kModPath) == std::string::npos)
+				continue;
+			(is_buff ? binding->buff_class : binding->singleton_class) = static_cast<UClass*>(object);
+		}
+		if (binding->buff_class == nullptr || binding->singleton_class == nullptr)
+			return BindResult::NotLoadedYet;
+
+		const auto buff_functions = ListFunctions(binding->buff_class);
+		const auto singleton_functions = ListFunctions(binding->singleton_class);
+		for (const ShopUi::FunctionSpec& spec : ShopUi::FunctionSpecs())
+		{
+			const auto& functions = spec.owner == ShopUi::Owner::Buff ? buff_functions : singleton_functions;
+			const auto found = functions.find(spec.name);
+			const bool exists = found != functions.end();
+			const std::string problem = ShopUi::SignatureProblem(spec, exists,
+				exists ? ListFields(found->second, true) : std::vector<ShopUi::Param>());
+			if (!problem.empty())
+				problems.push_back(problem);
+			else
+				binding->fn[spec.id] = found->second;
+		}
+
+		for (const ShopUi::Param& property : ListFields(binding->buff_class, false))
+		{
+			if (property.name == kHasModProperty && property.size == ShopUi::kByteSize)
+				binding->has_mod_offset = property.offset;
+		}
+		if (binding->has_mod_offset < 0)
+			problems.push_back(std::string(kHasModProperty) + ": the buff has no one-byte property of that name");
+
+		if (!problems.empty())
+			return BindResult::Mismatch;
+		out = std::move(binding);
+		return BindResult::Bound;
+	}
+
+	// ------------------------------------------------------------------------------------------
+	// State. Game thread only, except g_binding, which the hook reads from any thread.
+	// ------------------------------------------------------------------------------------------
+
+	struct State
+	{
+		ShopUi::Settings settings;
+		ShopUi::Commands commands;
+		ShopUi::Catalog catalog;     // ids of ArkShop's items and kits, to tell a purchase's kind
+		std::string shop_data;       // empty until both config files have been read
+	};
+	State g_state;
+
+	std::vector<std::unique_ptr<Binding>> g_bindings;   // all kept until unload; the hook may still read an old one
+	std::atomic<const Binding*> g_binding{ nullptr };
+	std::atomic<DWORD> g_game_thread{ 0 };
+	bool g_hook_installed = false;
+
+	long long g_clock = 0;             // seconds since load, advanced by the timer
+	long long g_next_bind = 5;
+	int g_bind_tries_left = 0;
+	bool g_shop_data_pushed = false;
+
+	bool g_issuing = false;            // a command line is being issued for a player right now
+	bool g_warned_unhandled = false;
+	bool g_warned_permissions = false;
+	ShopUi::ActionLimiter g_limiter;
+
+	bool OnGameThread()
+	{
+		const DWORD game_thread = g_game_thread.load(std::memory_order_relaxed);
+		return game_thread != 0 && game_thread == GetCurrentThreadId();
+	}
+
+	std::string PluginDir(const char* plugin)
+	{
+		return AsaApi::Tools::GetCurrentDir() + "/ArkApi/Plugins/" + plugin;
+	}
+
+	// ------------------------------------------------------------------------------------------
+	// Config
+	// ------------------------------------------------------------------------------------------
+
+	nlohmann::json ReadJsonFile(const std::string& path)
+	{
+		std::ifstream file(path);
+		if (!file.is_open())
+			throw std::runtime_error("cannot open " + path);
+		return nlohmann::json::parse(file, nullptr, true, true);
+	}
+
+	// Reads this plugin's config.json and ArkShop's. On any error nothing changes.
+	bool LoadState(std::string& error)
+	{
+		try
+		{
+			State state;
+			state.settings = ShopUi::ParseSettings(ReadJsonFile(PluginDir(PROJECT_NAME) + "/config.json"));
+			const nlohmann::json arkshop = ReadJsonFile(PluginDir("ArkShop") + "/config.json");
+			if (!arkshop.is_object())
+				throw std::runtime_error("ArkShop's config.json must contain a JSON object");
+			state.commands = ShopUi::ParseCommands(arkshop);
+			state.catalog = ShopUi::ParseCatalog(arkshop);
+			state.shop_data = ShopUi::BuildShopData(arkshop, state.settings.ui_config);
+
+			for (const std::string& warning : state.settings.warnings)
+				Log::GetLog()->warn("Config: {}", warning);
+			for (const std::string& warning : state.commands.warnings)
+				Log::GetLog()->warn("{}", warning);
+			for (const std::string& id : state.catalog.in_both)
+				Log::GetLog()->warn("ArkShop config: \"{}\" is both a shop item and a kit; buying it from the "
+					"window relies on which tab the click came from", id);
+
+			g_state = std::move(state);
+			g_warned_unhandled = false;
+			return true;
+		}
+		catch (const std::exception& exception)
+		{
+			error = exception.what();
+			return false;
+		}
+	}
+
+	// ------------------------------------------------------------------------------------------
+	// Calls on the mod's objects
+	// ------------------------------------------------------------------------------------------
+
+	struct StringParms { FString Value; };
+	struct IntParms { int Value; };
+
+	void Call(UObject* object, const Binding& binding, Fn fn)
+	{
+		object->ProcessEvent(binding.fn[fn], nullptr);
+	}
+
+	void CallString(UObject* object, const Binding& binding, Fn fn, const FString& value)
+	{
+		StringParms parms{ value };
+		object->ProcessEvent(binding.fn[fn], &parms);
+	}
+
+	void CallInt(UObject* object, const Binding& binding, Fn fn, int value)
+	{
+		IntParms parms{ value };
+		object->ProcessEvent(binding.fn[fn], &parms);
+	}
+
+	// ------------------------------------------------------------------------------------------
+	// Players and their buffs
+	// ------------------------------------------------------------------------------------------
+
+	template <typename Visitor>
+	void ForEachPlayer(Visitor&& visit)
+	{
+		UWorld* world = AsaApi::GetApiUtils().GetWorld();
+		if (world == nullptr)
+			return;
+		for (TWeakObjectPtr<APlayerController> weak : world->PlayerControllerListField())
+		{
+			if (auto* controller = static_cast<AShooterPlayerController*>(weak.Get()))
+				if (!visit(controller))
+					return;
+		}
+	}
+
+	UObject* BuffOf(AShooterPlayerController* controller, const Binding& binding)
+	{
+		AShooterCharacter* character = controller != nullptr ? controller->GetPlayerCharacter() : nullptr;
+		if (character == nullptr)
+			return nullptr;
+		for (APrimalBuff* buff : character->BuffsField())
+		{
+			if (buff != nullptr && ClassOf(buff) == binding.buff_class)
+				return reinterpret_cast<UObject*>(buff);
+		}
+		return nullptr;
+	}
+
+	// The player whose character carries this buff. Only compares addresses, so it is safe to ask
+	// about a buff that has just been destroyed.
+	AShooterPlayerController* ControllerOfBuff(const void* buff)
+	{
+		AShooterPlayerController* owner = nullptr;
+		ForEachPlayer([&](AShooterPlayerController* controller)
+		{
+			AShooterCharacter* character = controller->GetPlayerCharacter();
+			if (character == nullptr)
+				return true;
+			for (APrimalBuff* candidate : character->BuffsField())
+			{
+				if (static_cast<const void*>(candidate) == buff)
+				{
+					owner = controller;
+					return false;
+				}
+			}
+			return true;
+		});
+		return owner;
+	}
+
+	struct Player
+	{
+		AShooterPlayerController* controller = nullptr;
+		UObject* buff = nullptr;
+	};
+
+	// The online player with this EOS id and their buff; empty when they are offline, have no
+	// character right now, or the character has no buff.
+	Player FindPlayer(const FString& eos_id, const Binding& binding)
+	{
+		Player player;
+		player.controller = AsaApi::GetApiUtils().FindPlayerFromEOSID(eos_id);
+		player.buff = BuffOf(player.controller, binding);
+		return player;
+	}
+
+	AShooterPlayerState* StateOf(AShooterPlayerController* controller)
+	{
+		return static_cast<AShooterPlayerState*>(controller->PlayerStateField().Get());
+	}
+
+	struct TribeInfo
+	{
+		std::string name;
+		int size = 1;
+		int online = 1;
+	};
+
+	TribeInfo TribeOf(AShooterPlayerController* controller)
+	{
+		TribeInfo info;
+		AShooterPlayerState* state = StateOf(controller);
+		if (state == nullptr || !state->IsInTribe())
+			return info;
+		FTribeData& tribe = state->MyTribeDataField();
+		const int tribe_id = tribe.TribeIDField();
+		info.name = tribe.TribeNameField().ToStringUTF8();
+		info.size = (std::max)(1, static_cast<int>(tribe.MembersPlayerDataIDField().Num()));
+		info.online = 0;
+		ForEachPlayer([&](AShooterPlayerController* other)
+		{
+			AShooterPlayerState* other_state = StateOf(other);
+			if (other_state != nullptr && other_state->IsInTribe() && other_state->MyTribeDataField().TribeIDField() == tribe_id)
+				++info.online;
+			return true;
+		});
+		return info;
+	}
+
+	// The player's permission groups. Without the Permissions plugin the list is empty, so every
+	// shop entry that asks for a group stays hidden.
+	std::vector<std::string> GroupsOf(const FString& eos_id)
+	{
+		std::vector<std::string> groups;
+		const PermissionsApi::Result permissions = PermissionsApi::Resolve();
+		if (permissions.status != PermissionsApi::Status::Ready)
+		{
+			if (!g_warned_permissions)
+			{
+				g_warned_permissions = true;
+				Log::GetLog()->warn("Permissions plugin {}: players are shown no permission-restricted shop entries",
+					permissions.status == PermissionsApi::Status::NotLoaded ? "is not loaded" : "has no GetPlayerGroups export");
+			}
+			return groups;
+		}
+		const TArray<FString> list = permissions.get_player_groups(eos_id);
+		for (const FString& group : list)
+			groups.push_back(group.ToStringUTF8());
+		return groups;
+	}
+
+	void SendPermissions(const Player& player, const Binding& binding)
+	{
+		const FString eos_id = AsaApi::GetApiUtils().GetEOSIDFromController(player.controller);
+		const TribeInfo tribe = TribeOf(player.controller);
+		CallString(player.buff, binding, ShopUi::kPermissionsReturn,
+			ToFString(ShopUi::GroupsText(GroupsOf(eos_id), tribe.size, tribe.online)));
+	}
+
+	// Everyone else who is online with a character, for the trade tab.
+	void SendTradePlayers(const Player& player, const Binding& binding)
+	{
+		std::vector<ShopUi::TradePlayer> others;
+		if (g_state.settings.enable_trade)
+		{
+			ForEachPlayer([&](AShooterPlayerController* other)
+			{
+				if (other == player.controller || other->GetPlayerCharacter() == nullptr)
+					return true;
+				ShopUi::TradePlayer entry;
+				entry.id = AsaApi::GetApiUtils().GetEOSIDFromController(other).ToStringUTF8();
+				if (entry.id.empty())
+					return true;
+				entry.name = AsaApi::GetApiUtils().GetCharacterName(other).ToStringUTF8();
+				entry.tribe = TribeOf(other).name;
+				entry.player_id = std::to_string(other->GetLinkedPlayerID());
+				others.push_back(std::move(entry));
+				return true;
+			});
+		}
+		CallString(player.buff, binding, ShopUi::kRefreshTradePlayersReturn, ToFString(ShopUi::TradePlayersJson(others)));
+	}
+
+	// ------------------------------------------------------------------------------------------
+	// Shop data
+	// ------------------------------------------------------------------------------------------
+
+	UObject* FindSingleton(const Binding& binding)
+	{
+		TArray<UObject*> live;
+		Globals::GetObjectsOfClass(binding.singleton_class, live, false, EObjectFlags::RF_ClassDefaultObject,
+			EInternalObjectFlags::Garbage);
+		for (UObject* object : live)
+			if (object != nullptr)
+				return object;
+		return nullptr;
+	}
+
+	void PushShopData(UObject* singleton, const Binding& binding)
+	{
+		if (!g_state.shop_data.empty())
+			CallString(singleton, binding, ShopUi::kGetShopDataReturn, ToFString(g_state.shop_data));
+	}
+
+	void PushChunkSize(UObject* singleton, const Binding& binding)
+	{
+		if (!g_state.shop_data.empty())
+			CallInt(singleton, binding, ShopUi::kGetChunkSizeReturn, g_state.settings.chunk_size);
+	}
+
+	// Gives the shop data to the mod and, when asked, has every player's client fetch it again.
+	bool PushToMod(const Binding& binding, bool refresh_players)
+	{
+		if (g_state.shop_data.empty())
+			return false;
+		UObject* singleton = FindSingleton(binding);
+		if (singleton == nullptr)
+			return false;
+		PushShopData(singleton, binding);
+		PushChunkSize(singleton, binding);
+		g_shop_data_pushed = true;
+		if (refresh_players)
+		{
+			ForEachPlayer([&](AShooterPlayerController* controller)
+			{
+				if (UObject* buff = BuffOf(controller, binding))
+					Call(buff, binding, ShopUi::kForceUpdateShopData);
+				return true;
+			});
+		}
+		return true;
+	}
+
+	// ------------------------------------------------------------------------------------------
+	// Issuing a player's command
+	// ------------------------------------------------------------------------------------------
+
+	// Hands the line to the server's chat handling as if the player had typed it. The player's own
+	// chat spacing is left as it was: a click in the shop neither blocks their next chat line nor
+	// is blocked by their last one.
+	void IssueCommand(AShooterPlayerController* controller, const std::string& line)
+	{
+		if (g_state.settings.log_actions)
+			Log::GetLog()->info("Action: {}", line);
+
+		FString message = ToFString(line);
+		const long double last_chat = controller->LastChatMessageTimeField();
+		controller->LastChatMessageTimeField() = 0;
+		g_issuing = true;
+		controller->ServerSendChatMessage_Implementation(&message, EChatSendMode::GlobalChat, 0);
+		g_issuing = false;
+		controller->LastChatMessageTimeField() = last_chat;
+	}
+
+	// Runs for every chat line after the chat commands were tried. A line this plugin issued that
+	// no chat command took (ArkShop is not running, or its command words changed without a reload)
+	// must not go out as chat.
+	bool OnChatMessage(AShooterPlayerController*, FString* message, int, int, bool, bool command_executed)
+	{
+		if (!g_issuing || command_executed)
+			return false;
+		if (!g_warned_unhandled)
+		{
+			g_warned_unhandled = true;
+			Log::GetLog()->warn("No chat command took \"{}\". Is ArkShop running? Shop actions do nothing until it is.",
+				message != nullptr ? message->ToStringUTF8() : std::string());
+		}
+		return true;
+	}
+
+	// ------------------------------------------------------------------------------------------
+	// The hook
+	// ------------------------------------------------------------------------------------------
+
+	struct Incoming
+	{
+		int fn = -1;
+		std::uint8_t type = 0;
+		std::string text;
+		int number = 0;
+	};
+
+	Incoming ReadIncoming(int fn, const void* parms)
+	{
+		Incoming incoming;
+		incoming.fn = fn;
+		if (parms == nullptr)
+			return incoming;
+		switch (fn)
+		{
+		case ShopUi::kOnPurchaseTry:
+			incoming.type = At<std::uint8_t>(parms, 0);
+			incoming.text = At<FString>(parms, 8).ToStringUTF8();
+			incoming.number = At<int>(parms, 24);
+			break;
+		case ShopUi::kOnRedeemKitTry:
+			incoming.text = At<FString>(parms, 0).ToStringUTF8();
+			break;
+		case ShopUi::kOnSellTry:
+		case ShopUi::kOnTradeTry:
+			incoming.text = At<FString>(parms, 0).ToStringUTF8();
+			incoming.number = At<int>(parms, 16);
+			break;
+		default:
+			break;
+		}
+		return incoming;
+	}
+
+	void HandleSingleton(UObject* singleton, const Binding& binding, int fn)
+	{
+		if (fn == ShopUi::kGetShopData)
+			PushShopData(singleton, binding);
+		else if (fn == ShopUi::kGetChunkSize)
+			PushChunkSize(singleton, binding);
+	}
+
+	void HandleBuff(UObject* buff, const Binding& binding, const Incoming& incoming)
+	{
+		Player player;
+		player.controller = ControllerOfBuff(buff);
+		player.buff = buff;
+		if (player.controller == nullptr)
+			return;
+
+		const ShopUi::Commands& commands = g_state.commands;
+		std::optional<std::string> line;
+		switch (incoming.fn)
+		{
+		case ShopUi::kGetPermissions:
+			SendPermissions(player, binding);
+			return;
+		case ShopUi::kRefreshTradePlayers:
+			SendTradePlayers(player, binding);
+			return;
+		case ShopUi::kOpenUI:
+			line = ShopUi::BareLine(commands.shop);
+			break;
+		case ShopUi::kGetPoints:
+			line = ShopUi::BareLine(commands.points);
+			break;
+		case ShopUi::kGetKitsStash:
+			line = ShopUi::BareLine(commands.kit);
+			break;
+		case ShopUi::kOnPurchaseTry:
+			line = ShopUi::PurchaseLine(commands, g_state.catalog, incoming.type, incoming.text, incoming.number);
+			break;
+		case ShopUi::kOnRedeemKitTry:
+			line = ShopUi::RedeemLine(commands, incoming.text);
+			break;
+		case ShopUi::kOnSellTry:
+			line = ShopUi::SellLine(commands, incoming.text, incoming.number);
+			break;
+		case ShopUi::kOnTradeTry:
+			line = ShopUi::TradeLine(commands, g_state.settings, incoming.text, incoming.number);
+			break;
+		default:
+			return;
+		}
+		if (!line)
+			return;
+		// One clock per player and kind of action, so a buy does not hold back the refresh after it.
+		const std::uint64_t limiter_key = static_cast<std::uint64_t>(player.controller->GetLinkedPlayerID()) * ShopUi::kFnCount
+			+ static_cast<std::uint64_t>(incoming.fn);
+		if (!g_limiter.Allow(limiter_key, GetTickCount64(), g_state.settings.min_action_interval_ms))
+			return;
+		IssueCommand(player.controller, *line);
+	}
+
+	DECLARE_HOOK(UObject_ProcessEvent, void, UObject*, UFunction*, void*);
+
+	// The busiest function in the engine. For anything but the mod's two classes this costs one
+	// load and two compares.
+	void Hook_UObject_ProcessEvent(UObject* _this, UFunction* function, void* parms)
+	{
+		const Binding* binding = g_binding.load(std::memory_order_acquire);
+		if (binding == nullptr || _this == nullptr || function == nullptr)
+		{
+			UObject_ProcessEvent_original(_this, function, parms);
+			return;
+		}
+
+		const UClass* object_class = ClassOf(_this);
+		int first = 0;
+		int last = -1;
+		if (object_class == binding->buff_class)
+		{
+			first = ShopUi::kOpenUI;
+			last = ShopUi::kOnTradeTry;
+		}
+		else if (object_class == binding->singleton_class)
+		{
+			first = ShopUi::kGetShopData;
+			last = ShopUi::kGetChunkSize;
+		}
+
+		int fn = -1;
+		for (int i = first; i <= last; ++i)
+		{
+			if (binding->fn[i] == function)
+			{
+				fn = i;
+				break;
+			}
+		}
+		if (fn < 0 || !OnGameThread())
+		{
+			UObject_ProcessEvent_original(_this, function, parms);
+			return;
+		}
+
+		// The values are copied first; the mod's own handling of the call then runs as usual.
+		Incoming incoming;
+		bool readable = true;
+		try
+		{
+			incoming = ReadIncoming(fn, parms);
+		}
+		catch (...)
+		{
+			readable = false;
+		}
+
+		UObject_ProcessEvent_original(_this, function, parms);
+
+		if (!readable)
+			return;
+		try
+		{
+			if (object_class == binding->singleton_class)
+				HandleSingleton(_this, *binding, fn);
+			else
+				HandleBuff(_this, *binding, incoming);
+		}
+		catch (const std::exception& exception)
+		{
+			Log::GetLog()->error("Handling {} failed: {}", ShopUi::FunctionSpecs()[fn].name, exception.what());
+		}
+		catch (...)
+		{
+			Log::GetLog()->error("Handling {} failed", ShopUi::FunctionSpecs()[fn].name);
+		}
+	}
+
+	// ------------------------------------------------------------------------------------------
+	// Timer (game thread, once per second)
+	// ------------------------------------------------------------------------------------------
+
+	void OnTimer()
+	{
+		try
+		{
+			if (g_game_thread.load(std::memory_order_relaxed) == 0)
+				g_game_thread.store(GetCurrentThreadId());
+			++g_clock;
+
+			const Binding* binding = g_binding.load(std::memory_order_acquire);
+			if (binding == nullptr)
+			{
+				if (g_bind_tries_left <= 0 || g_clock < g_next_bind)
+					return;
+				g_next_bind = g_clock + 5;
+				if (AsaApi::GetApiUtils().GetWorld() == nullptr)
+					return;
+
+				std::unique_ptr<Binding> found;
+				std::vector<std::string> problems;
+				switch (TryBind(found, problems))
+				{
+				case BindResult::NotLoadedYet:
+					if (--g_bind_tries_left == 0)
+						Log::GetLog()->warn("The shop UI mod's classes were not found; is the mod installed? "
+							"{} looks again.", kReloadCommand);
+					return;
+				case BindResult::Mismatch:
+					g_bind_tries_left = 0;
+					Log::GetLog()->error("The shop UI mod does not match what this plugin was built for; the plugin stays off:");
+					for (const std::string& problem : problems)
+						Log::GetLog()->error("  {}", problem);
+					return;
+				case BindResult::Bound:
+					g_bind_tries_left = 0;
+					g_binding.store(found.get(), std::memory_order_release);
+					g_bindings.push_back(std::move(found));
+					Log::GetLog()->info("Shop UI mod found");
+					binding = g_binding.load(std::memory_order_acquire);
+					break;
+				}
+			}
+
+			// The singleton appears shortly after the map has loaded; it gets the shop data once.
+			if (!g_shop_data_pushed && PushToMod(*binding, false))
+				Log::GetLog()->info("Shop data given to the mod ({} characters)", g_state.shop_data.size());
+		}
+		catch (const std::exception& exception)
+		{
+			Log::GetLog()->error("Timer: {}", exception.what());
+		}
+	}
+
+	// ------------------------------------------------------------------------------------------
+	// Reload and commands (RCON and admin console)
+	// ------------------------------------------------------------------------------------------
+
+	// Re-reads both config files and gives the result to the mod and to every player's client.
+	bool ReloadAll(std::string& report)
+	{
+		std::string error;
+		if (!LoadState(error))
+		{
+			Log::GetLog()->error("Config reload failed, old settings kept: {}", error);
+			report = "reload failed, old settings kept: " + error;
+			return false;
+		}
+		const Binding* binding = g_binding.load(std::memory_order_acquire);
+		if (binding == nullptr)
+		{
+			// Look for the mod again, in case it was not there the first time.
+			g_bind_tries_left = 24;
+			g_next_bind = g_clock + 1;
+			report = "config reloaded; the shop UI mod has not been found (yet)";
+			return true;
+		}
+		g_shop_data_pushed = false;
+		const bool pushed = PushToMod(*binding, true);
+		report = pushed ? "config reloaded, shop data sent (" + std::to_string(g_state.shop_data.size()) + " characters)"
+			: "config reloaded; the mod's shop object does not exist yet, the data follows when it does";
+		return true;
+	}
+
+	std::string StatusText()
+	{
+		const Binding* binding = g_binding.load(std::memory_order_acquire);
+		int players = 0;
+		int with_buff = 0;
+		int with_mod = 0;
+		ForEachPlayer([&](AShooterPlayerController* controller)
+		{
+			++players;
+			if (binding != nullptr)
+			{
+				if (UObject* buff = BuffOf(controller, *binding))
+				{
+					++with_buff;
+					if (At<bool>(buff, binding->has_mod_offset))
+						++with_mod;
+				}
+			}
+			return true;
+		});
+		const ShopUi::Commands& commands = g_state.commands;
+		return std::string(PROJECT_NAME ": hook ") + (g_hook_installed ? "installed" : "NOT installed")
+			+ ", mod " + (binding != nullptr ? "found" : "not found")
+			+ ", shop data " + std::to_string(g_state.shop_data.size()) + " characters "
+			+ (g_shop_data_pushed ? "(sent)" : "(not sent)")
+			+ ", chunk size " + std::to_string(g_state.settings.chunk_size)
+			+ "\nplayers " + std::to_string(players) + ", with buff " + std::to_string(with_buff)
+			+ ", buff reports the mod " + std::to_string(with_mod)
+			+ "\ncommands: " + commands.shop + " " + commands.points + " " + commands.kit + " " + commands.buy_kit + " "
+			+ commands.buy + " " + commands.sell + " " + commands.trade;
+	}
+
+	std::string Run(const FString* command_line)
+	{
+		std::string line = command_line != nullptr ? command_line->ToStringUTF8() : std::string();
+		const std::size_t space = line.find_first_of(" \t");
+		if (space != std::string::npos)
+			line.resize(space);
+		try
+		{
+			if (_stricmp(line.c_str(), kReloadCommand) == 0)
+			{
+				std::string report;
+				ReloadAll(report);
+				return std::string(PROJECT_NAME ": ") + report;
+			}
+			if (_stricmp(line.c_str(), kStatusCommand) == 0)
+				return StatusText();
+		}
+		catch (const std::exception& exception)
+		{
+			Log::GetLog()->error("{}: {}", line, exception.what());
+			return line + " failed: " + exception.what();
+		}
+		return "";
+	}
+
+	void OnConsole(APlayerController* player_controller, FString* command, bool /*write_to_log*/)
+	{
+		auto* shooter_controller = static_cast<AShooterPlayerController*>(player_controller);
+		if (shooter_controller == nullptr || !shooter_controller->bIsAdmin()())
+			return;
+		const std::string reply = Run(command);
+		if (!reply.empty())
+			AsaApi::GetApiUtils().SendServerMessage(shooter_controller, FColorList::Green, "{}", reply);
+	}
+
+	void OnRcon(RCONClientConnection* rcon_connection, RCONPacket* rcon_packet, UWorld* /*world*/)
+	{
+		FString reply(AsaApi::Tools::Utf8Decode(Run(&rcon_packet->Body)));
+		rcon_connection->SendMessageW(rcon_packet->Id, 0, &reply);
+	}
+
+	// What the exported functions need before they touch the game.
+	const Binding* ReadyBinding()
+	{
+		return OnGameThread() ? g_binding.load(std::memory_order_acquire) : nullptr;
+	}
+} // namespace
+
+// ----------------------------------------------------------------------------------------------
+// The six functions ArkShop calls. It finds them by these plain names, so they are exported
+// without C++ name decoration, and it does not check that they exist, so all six must. None lets
+// an exception out.
+// ----------------------------------------------------------------------------------------------
+
+// True when the player has a character carrying the mod's buff and their client has reported the
+// mod. ArkShop answers in chat instead when this is false.
+extern "C" __declspec(dllexport) bool CanUseMod(const FString& eos_id)
+{
+	try
+	{
+		const Binding* binding = ReadyBinding();
+		if (binding == nullptr)
+			return false;
+		const Player player = FindPlayer(eos_id, *binding);
+		if (player.buff == nullptr)
+			return false;
+		return !g_state.settings.require_has_mod || At<bool>(player.buff, binding->has_mod_offset);
+	}
+	catch (...)
+	{
+		return false;
+	}
+}
+
+// Opens the player's shop window, after telling it which permission groups the player has.
+extern "C" __declspec(dllexport) bool RequestUI(const FString& eos_id)
+{
+	try
+	{
+		const Binding* binding = ReadyBinding();
+		if (binding == nullptr)
+			return false;
+		const Player player = FindPlayer(eos_id, *binding);
+		if (player.buff == nullptr)
+			return false;
+		SendPermissions(player, *binding);
+		Call(player.buff, *binding, ShopUi::kOpenUIReturn);
+		return true;
+	}
+	catch (...)
+	{
+		return false;
+	}
+}
+
+// Shows the player's current points in their shop window.
+extern "C" __declspec(dllexport) bool UpdatePoints(const FString& eos_id, int points)
+{
+	try
+	{
+		const Binding* binding = ReadyBinding();
+		if (binding == nullptr)
+			return false;
+		const Player player = FindPlayer(eos_id, *binding);
+		if (player.buff == nullptr)
+			return false;
+		CallInt(player.buff, *binding, ShopUi::kGetPointsReturn, points);
+		return true;
+	}
+	catch (...)
+	{
+		return false;
+	}
+}
+
+// Shows the player's kits in their shop window. kitdata is the player's kit list as ArkShop stores
+// it, e.g. {"starter":{"Amount":2}}. ArkShop passes it by value.
+extern "C" __declspec(dllexport) bool PlayerKits(const FString& eos_id, FString kitdata)
+{
+	try
+	{
+		const Binding* binding = ReadyBinding();
+		if (binding == nullptr)
+			return false;
+		const Player player = FindPlayer(eos_id, *binding);
+		if (player.buff == nullptr)
+			return false;
+		CallString(player.buff, *binding, ShopUi::kGetKitsStashReturn, kitdata);
+		return true;
+	}
+	catch (...)
+	{
+		return false;
+	}
+}
+
+// Called on every character spawn. The mod gives its buff to player characters itself, so there
+// is nothing to do.
+extern "C" __declspec(dllexport) void EnsureBuff(const FString& /*eos_id*/)
+{
+}
+
+// Called on ArkShop.Reload, after ArkShop has re-read its config.
+extern "C" __declspec(dllexport) bool Reload()
+{
+	try
+	{
+		if (!OnGameThread())
+			return false;
+		std::string report;
+		const bool ok = ReloadAll(report);
+		Log::GetLog()->info("Reload: {}", report);
+		return ok;
+	}
+	catch (...)
+	{
+		return false;
+	}
+}
+
+// Called by the server API when the plugin is loaded.
+extern "C" __declspec(dllexport) void Plugin_Init()
+{
+	Log::Get().Init(PROJECT_NAME);
+
+	RequireSymbols();
+
+	std::string error;
+	if (!LoadState(error))
+		Log::GetLog()->error("Config not loaded, the shop window stays empty until {} succeeds: {}", kReloadCommand, error);
+
+	g_bind_tries_left = 24;   // every 5 seconds for the first two minutes after the map has loaded
+
+	AsaApi::GetCommands().AddConsoleCommand(kReloadCommand, &OnConsole);
+	AsaApi::GetCommands().AddRconCommand(kReloadCommand, &OnRcon);
+	AsaApi::GetCommands().AddConsoleCommand(kStatusCommand, &OnConsole);
+	AsaApi::GetCommands().AddRconCommand(kStatusCommand, &OnRcon);
+	AsaApi::GetCommands().AddOnChatMessageCallback(kChatCallbackId, &OnChatMessage);
+	AsaApi::GetCommands().AddOnTimerCallback(kTimerId, &OnTimer);
+
+	// Last, so nothing can call into a half-initialised plugin.
+	g_hook_installed = AsaApi::GetHooks().SetHook(kHookProcessEvent,
+		reinterpret_cast<LPVOID>(&Hook_UObject_ProcessEvent), &UObject_ProcessEvent_original);
+	if (!g_hook_installed)
+		Log::GetLog()->error("Could not hook {}; the shop window opens but its buttons do nothing", kHookProcessEvent);
+}
+
+// Called by the server API when the plugin is unloaded.
+extern "C" __declspec(dllexport) void Plugin_Unload()
+{
+	g_binding.store(nullptr);
+	if (g_hook_installed)
+	{
+		AsaApi::GetHooks().DisableHook(kHookProcessEvent, reinterpret_cast<LPVOID>(&Hook_UObject_ProcessEvent));
+		g_hook_installed = false;
+	}
+
+	AsaApi::GetCommands().RemoveOnTimerCallback(kTimerId);
+	AsaApi::GetCommands().RemoveOnChatMessageCallback(kChatCallbackId);
+	AsaApi::GetCommands().RemoveConsoleCommand(kReloadCommand);
+	AsaApi::GetCommands().RemoveRconCommand(kReloadCommand);
+	AsaApi::GetCommands().RemoveConsoleCommand(kStatusCommand);
+	AsaApi::GetCommands().RemoveRconCommand(kStatusCommand);
+
+	g_bindings.clear();
+}

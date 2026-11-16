@@ -1,0 +1,50 @@
+{
+  // Everything outside "Plugin" is handed to the shop UI mod as it is; the mod reads its settings
+  // from it. Settings left out keep the mod's own default.
+
+  // Key that opens the shop: F1 to F12.
+  "UiKey": "F3",
+
+  // true: hide the shop's buff icon.
+  "HideBuffIcon": false,
+
+  // true: hide the shop entry in the radial menu (holding R on PC).
+  "HideMultiUse": false,
+
+  // Further settings the mod understands (add the ones wanted):
+  //   "ShopName": "My Shop",                 title of the shop window
+  //   "WebsiteUrl": "https://...",           target of the website button
+  //   "DiscordUrl": "https://...",           target of the Discord button
+  //   "UseSteamOverlay": false,              true: open links in the Steam overlay browser
+  //   "VoteRewards": false,                  true: show the claim votes button (needs a vote plugin)
+  //   "DisableSellButton": false,            true: hide the sell view
+  //   "DisableTradeButton": false,           true: hide the trade view
+  //   "OverrideShopIcon": "/Game/...",       asset path of another buff icon
+  //   "OverrideCurrencyIcon": "/Game/...",   asset path of another currency icon
+  //   "OverrideLabels": [ { "ItemsTabLabel": "Items" }, { "KitsTabLabel": "Kits" }, ... ]
+  //       one object per label: ItemsTabLabel, KitsTabLabel, StashTabLabel, SellTabLabel,
+  //       TradeTabLabel, BuyViewLabel, SellViewLabel, TradeViewLabel, BuyLabel, SellLabel,
+  //       RedeemLabel, WebsiteLabel, DiscordLabel, ClaimVotesLabel
+
+  // The mod sends the shop content to each client in pieces of this many characters (1000 to
+  // 60000). Lower it by 5000 to 10000 at a time if players are disconnected or the shop stays
+  // empty while it loads.
+  "GetChunkSize": 30000,
+
+  // Settings of the plugin itself. Not sent to the mod.
+  "Plugin": {
+    // Shortest time between two shop actions of the same kind by one player, in milliseconds (0 to
+    // 10000; 0 = no limit). Clicks arriving faster are dropped.
+    "MinActionIntervalMs": 150,
+
+    // false: the trade tab lists nobody and trade requests are ignored.
+    "EnableTrade": true,
+
+    // true: a player only gets the shop window once their client has reported the mod; until then
+    // ArkShop answers in chat. Set false if the window never opens although the mod is installed.
+    "RequireHasMod": true,
+
+    // true: write every shop action (the command issued for the player) to the plugin log.
+    "LogActions": false
+  }
+}
