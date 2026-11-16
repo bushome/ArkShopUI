@@ -167,7 +167,7 @@ RCON and admin console (in game the player must be an admin).
 | Window opens but is empty | The shop content was not sent: `ArkShopUI.Status` shows its size and "(not sent)". Check the log for a config error, fix, reload. |
 | Buttons do nothing, log says `No chat command took "..."` | ArkShop is not running (its log says why), or its command words were changed without a reload. |
 | Buttons do nothing, no log line | Set `Plugin.LogActions` to `true` and reload: if no `Action:` lines appear, the hook is not installed (see `ArkShopUI.Status`). |
-| `Cross-map trade list not refreshed: ...` | The database read failed; the previous list stays in use. "Access denied" / "command denied": the user or its grants (`arkshopui-user.sql`). "doesn't exist": a name in `Tables`. The next success is logged. |
+| `Cross-map trade list not refreshed: ...` | The database read failed; the previous list stays in use. "Access denied for user 'arkshopui'@'127.0.0.1'": the user was created for another host (MariaDB sees a TCP connection to 127.0.0.1 as '127.0.0.1', not 'localhost') or the password differs. "command denied": a grant is missing (`arkshopui-user.sql`). "doesn't exist": a name in `Tables`. The next success is logged. |
 | Cross-map trade answers "Player doesn't exist" | The receiver has no ArkShop row, or the list was refreshed without them. |
 | `Cross-map trade refused: ArkShop.dll has no export ...` | The ArkShop build does not export the point functions; trades to other maps answer with `TradeFailedMessage`. Same-map trade is unaffected. |
 | Permission-restricted entries are missing for everyone | The Permissions plugin is not loaded; the log says so once. |
