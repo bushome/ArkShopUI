@@ -95,7 +95,11 @@ must list `CanUseMod`, `EnsureBuff`, `PlayerKits`, `Reload`, `RequestUI`, `Updat
 4. Start the server. The API log shows `Shop UI mod found` and `Shop data given to the mod (N
    characters)` a few seconds after the map has loaded.
 
-Needs the ArkShop and Permissions plugins and the shop UI mod on the server.
+Needs the ArkShop and Permissions plugins and the shop UI mod on the server. `PluginInfo.json` also lists
+PlayerLogin and ServerComms, which provide the cross-map trade list (offline players and players online
+on other maps). AsaApi does not block loading over a missing dependency; it logs
+`'ArkShopUI' is missing a required plugin dependency: '<name>'`. On a server that runs without them
+and with cross-map trade off, remove them from `PluginInfo.json` to silence that line.
 
 **Cross-map trade (optional).** Before setting `Plugin.CrossServerTrade.Enabled` to `true`:
 

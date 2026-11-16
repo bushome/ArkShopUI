@@ -5,6 +5,8 @@
   "MinApiVersion": 2.1,
   "Dependencies": [
     "ArkShop",
-    "Permissions"
+    "Permissions",
+    "PlayerLogin",
+    "ServerComms"
   ]
 }
