@@ -10,6 +10,8 @@
     <ClCompile Include="src\Main.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="src\ArkShopApi.h" />
+    <ClInclude Include="src\Database.h" />
     <ClInclude Include="src\PermissionsApi.h" />
     <ClInclude Include="src\ShopUiLogic.h" />
   </ItemGroup>
@@ -19,6 +21,7 @@
     <None Include="configs\config.json" />
     <None Include="configs\config.commented.json" />
     <None Include="configs\PluginInfo.json" />
+    <None Include="sql\arkshopui-user.sql" />
   </ItemGroup>
   <PropertyGroup Label="Globals">
     <VCProjectVersion>17.0</VCProjectVersion>
@@ -66,6 +69,7 @@
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <AdditionalOptions>/utf-8 /bigobj %(AdditionalOptions)</AdditionalOptions>
       <AdditionalIncludeDirectories>$(AsaApiDir)AsaApi\Core\Public\;$(AsaApiDir)AsaApi\Core\Public\API\UE\;$(ProjectDir)src\</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
@@ -74,7 +78,8 @@
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <EnableUAC>false</EnableUAC>
-      <AdditionalDependencies>$(AsaApiDir)out_lib\AsaApi.lib;$(CoreLibraryDependencies);%(AdditionalDependencies)</AdditionalDependencies>
+      <!-- libmariadb (static) needs ws2_32, secur32, crypt32, shlwapi and bcrypt; vcpkg links libmariadb itself. -->
+      <AdditionalDependencies>$(AsaApiDir)out_lib\AsaApi.lib;ws2_32.lib;secur32.lib;crypt32.lib;shlwapi.lib;bcrypt.lib;$(CoreLibraryDependencies);%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <PreBuildEvent>
       <Command>if exist "$(TargetDir)$(TargetFileName).arkapi" del /q "$(TargetDir)$(TargetFileName).arkapi"</Command>
@@ -87,7 +92,9 @@ copy /y "$(TargetDir)$(TargetName).pdb" "$(TargetDir)ArkShopUI\"
 copy /y "$(ProjectDir)configs\PluginInfo.json" "$(TargetDir)ArkShopUI\"
 copy /y "$(ProjectDir)configs\config.json" "$(TargetDir)ArkShopUI\"
 copy /y "$(ProjectDir)configs\config.commented.json" "$(TargetDir)ArkShopUI\"
-copy /y "$(SolutionDir)..\THIRD-PARTY-NOTICES.md" "$(TargetDir)ArkShopUI\"</Command>
+copy /y "$(SolutionDir)..\THIRD-PARTY-NOTICES.md" "$(TargetDir)ArkShopUI\"
+copy /y "$(SolutionDir)..\LICENSE-LGPL-2.1.txt" "$(TargetDir)ArkShopUI\"
+copy /y "$(ProjectDir)sql\arkshopui-user.sql" "$(TargetDir)ArkShopUI\"</Command>
       <Message>Assembling out\ArkShopUI\ plugin folder</Message>
     </PostBuildEvent>
   </ItemDefinitionGroup>

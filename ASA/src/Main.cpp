@@ -20,19 +20,32 @@
 //
 // Everything that touches the game runs on the game thread: the one-second timer, console and RCON
 // commands, the remote calls, and ArkShop's calls. Calls arriving on another thread are refused.
+//
+// Cross-map trade (Plugin.CrossServerTrade, off by default): the trade list also offers players online
+// on the cluster's other maps and, optionally, players seen recently. They are read from the shared
+// MariaDB server on a worker thread and cached; the trade tab is answered from the cache at once and
+// refreshed when the cache is older than RefreshSeconds. A trade to one of them cannot go through
+// ArkShop's /trade (it needs the receiver on this map), so this plugin moves the points itself with
+// ArkShop's exported functions, following the same checks and order as /trade.
 
 #include "API/ARK/Ark.h"
+#include "Requests.h"
 
 #include <algorithm>
+#include <cwctype>
 #include <atomic>
 #include <cstdint>
 #include <fstream>
 #include <memory>
 #include <optional>
+#include <shellapi.h>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
+#include "ArkShopApi.h"
+#include "Database.h"
 #include "PermissionsApi.h"
 #include "ShopUiLogic.h"
 
@@ -108,6 +121,7 @@ namespace
 			"FTribeData.TribeID",
 			"FTribeData.MembersPlayerDataID",
 			"FTribeData.TribeName",
+			"APlayerState.PlayerNamePrivate",
 		};
 		for (const char* field : fields)
 			(void)OffsetOf(field);
@@ -122,6 +136,7 @@ namespace
 			"AShooterPlayerController.GetPlayerCharacterName()",
 			"AShooterPlayerController.GetLinkedPlayerID()",
 			"AShooterPlayerState.IsInTribe()",
+			"AShooterGameMode.GetMapName()",
 		};
 		for (const char* function : functions)
 			(void)GetAddress(std::string(function));
@@ -271,6 +286,8 @@ namespace
 		ShopUi::Settings settings;
 		ShopUi::Commands commands;
 		ShopUi::Catalog catalog;     // ids of ArkShop's items and kits, to tell a purchase's kind
+		ShopUi::TradeTexts trade_texts;
+		ShopUi::ArkShopDiscord discord;
 		std::string shop_data;       // empty until both config files have been read
 	};
 	State g_state;
@@ -325,6 +342,8 @@ namespace
 				throw std::runtime_error("ArkShop's config.json must contain a JSON object");
 			state.commands = ShopUi::ParseCommands(arkshop);
 			state.catalog = ShopUi::ParseCatalog(arkshop);
+			state.trade_texts = ShopUi::ParseTradeTexts(arkshop);
+			state.discord = ShopUi::ParseArkShopDiscord(arkshop);
 			state.shop_data = ShopUi::BuildShopData(arkshop, state.settings.ui_config);
 
 			for (const std::string& warning : state.settings.warnings)
@@ -503,30 +522,6 @@ namespace
 			ToFString(ShopUi::GroupsText(GroupsOf(eos_id), tribe.size, tribe.online)));
 	}
 
-	// Everyone else who is online with a character, for the trade tab.
-	void SendTradePlayers(const Player& player, const Binding& binding)
-	{
-		std::vector<ShopUi::TradePlayer> others;
-		if (g_state.settings.enable_trade)
-		{
-			ForEachPlayer([&](AShooterPlayerController* other)
-			{
-				if (other == player.controller || other->GetPlayerCharacter() == nullptr)
-					return true;
-				ShopUi::TradePlayer entry;
-				entry.id = AsaApi::GetApiUtils().GetEOSIDFromController(other).ToStringUTF8();
-				if (entry.id.empty())
-					return true;
-				entry.name = AsaApi::GetApiUtils().GetCharacterName(other).ToStringUTF8();
-				entry.tribe = TribeOf(other).name;
-				entry.player_id = std::to_string(other->GetLinkedPlayerID());
-				others.push_back(std::move(entry));
-				return true;
-			});
-		}
-		CallString(player.buff, binding, ShopUi::kRefreshTradePlayersReturn, ToFString(ShopUi::TradePlayersJson(others)));
-	}
-
 	// ------------------------------------------------------------------------------------------
 	// Shop data
 	// ------------------------------------------------------------------------------------------
@@ -575,6 +570,355 @@ namespace
 			});
 		}
 		return true;
+	}
+
+	// ------------------------------------------------------------------------------------------
+	// Cross-map trade: the list of players on other maps and offline, read on a worker thread
+	// ------------------------------------------------------------------------------------------
+
+	struct CrossCache
+	{
+		std::vector<ShopUi::TradePlayer> players;   // what was offered: online elsewhere, then offline
+		std::unordered_map<std::string, std::string> names;   // id -> name, for the trade itself
+		long long refreshed_at = -1000000;          // g_clock of the last finished refresh
+	};
+	CrossCache g_cross;
+
+	std::unique_ptr<ShopDb::DbWorker> g_worker;
+	ShopUi::DbSettings g_worker_db;                 // connection the worker was started with
+	ShopDb::GameQueue g_from_worker;                // results back to the game thread, drained by the timer
+	bool g_refresh_in_flight = false;
+	std::vector<std::string> g_waiting_for_list;    // EOS ids that opened the trade tab during a refresh
+	std::string g_last_db_error;
+	bool g_warned_arkshop_exports = false;
+
+	void SendTradePlayers(AShooterPlayerController* controller, UObject* buff, const Binding& binding, bool may_refresh);
+
+	void StopWorker()
+	{
+		if (g_worker)
+		{
+			g_worker->Stop();   // waits for a running query (at most the 5 s timeouts)
+			g_worker.reset();
+		}
+		g_from_worker.Clear();
+		g_refresh_in_flight = false;
+		g_waiting_for_list.clear();
+	}
+
+	// Starts, restarts or stops the worker to match the settings. Game thread.
+	void ApplyCrossSettings()
+	{
+		const ShopUi::CrossTradeSettings& cross = g_state.settings.cross;
+		if (!cross.enabled)
+		{
+			if (g_worker)
+				Log::GetLog()->info("Cross-map trade off");
+			StopWorker();
+			g_cross = CrossCache();
+			return;
+		}
+		if (g_worker && g_worker_db == cross.db)
+		{
+			g_cross.refreshed_at = -1000000;   // tables or limits may have changed: refresh on next use
+			return;
+		}
+		StopWorker();
+		g_cross = CrossCache();
+		ShopDb::DbConfig config;
+		config.host = cross.db.host;
+		config.port = static_cast<unsigned int>(cross.db.port);
+		config.user = cross.db.user;
+		config.password = cross.db.password;
+		config.ssl = cross.db.ssl;
+		// No default database: every table is named with its database.
+		g_worker = std::make_unique<ShopDb::DbWorker>(config);
+		g_worker->Start();
+		g_worker_db = cross.db;
+		g_last_db_error.clear();
+		Log::GetLog()->info("Cross-map trade on: {}@{}:{}, offline players {}", cross.db.user, cross.db.host, cross.db.port,
+			cross.include_offline ? "within " + std::to_string(cross.offline_days) + " days" : std::string("off"));
+	}
+
+	std::vector<ShopUi::TradePlayer> RowsToPlayers(const std::vector<ShopDb::DbRow>& rows)
+	{
+		std::vector<ShopUi::TradePlayer> out;
+		out.reserve(rows.size());
+		for (const ShopDb::DbRow& row : rows)
+		{
+			if (row.size() < 4 || !row[0])
+				continue;
+			ShopUi::TradePlayer player;
+			player.id = *row[0];
+			player.name = row[1].value_or("");
+			player.tribe = row[2].value_or("");
+			player.player_id = row[3].value_or("");
+			out.push_back(std::move(player));
+		}
+		return out;
+	}
+
+	// Game thread: a refresh finished (with or without an error).
+	void OnCrossRefreshed(std::vector<ShopUi::TradePlayer> players, const std::string& error)
+	{
+		g_refresh_in_flight = false;
+		g_cross.refreshed_at = g_clock;
+		if (!error.empty())
+		{
+			// The previous list stays in use until a refresh succeeds.
+			if (error != g_last_db_error)
+				Log::GetLog()->error("Cross-map trade list not refreshed: {}", error);
+			g_last_db_error = error;
+		}
+		else
+		{
+			if (!g_last_db_error.empty())
+				Log::GetLog()->info("Cross-map trade list refreshed again ({} players)", players.size());
+			g_last_db_error.clear();
+			g_cross.names.clear();
+			for (const ShopUi::TradePlayer& player : players)
+				g_cross.names.emplace(player.id, player.name);
+			g_cross.players = std::move(players);
+		}
+
+		// Everyone who opened the trade tab meanwhile gets the new list.
+		std::vector<std::string> waiting;
+		waiting.swap(g_waiting_for_list);
+		const Binding* binding = g_binding.load(std::memory_order_acquire);
+		if (binding == nullptr)
+			return;
+		for (const std::string& eos_id : waiting)
+		{
+			const Player player = FindPlayer(ToFString(eos_id), *binding);
+			if (player.buff != nullptr)
+				SendTradePlayers(player.controller, player.buff, *binding, false);
+		}
+	}
+
+	// Queues one refresh of the cross-map list unless one is running. Game thread.
+	void RequestCrossRefresh()
+	{
+		if (!g_worker || g_refresh_in_flight)
+			return;
+		g_refresh_in_flight = true;
+		const ShopUi::CrossTradeSettings cross = g_state.settings.cross;
+		g_worker->Post([cross](ShopDb::Db& db)
+		{
+			std::vector<ShopUi::TradePlayer> result;
+			std::string error;
+			const auto online = db.Query(ShopUi::OnlinePlayersSql(cross));
+			if (!online)
+				error = "online players: " + db.LastError();
+			std::vector<ShopUi::TradePlayer> online_players;
+			std::vector<ShopUi::TradePlayer> offline_players;
+			if (error.empty())
+			{
+				online_players = RowsToPlayers(*online);
+				if (cross.include_offline)
+				{
+					// Enough rows that the list can still be filled after removing the online ones.
+					const int limit = cross.max_entries + static_cast<int>(online_players.size());
+					const auto offline = db.Query(ShopUi::OfflinePlayersSql(cross, limit));
+					if (!offline)
+						error = "offline players: " + db.LastError();
+					else
+						offline_players = RowsToPlayers(*offline);
+				}
+			}
+			if (error.empty())
+			{
+				std::vector<std::string> ids;
+				for (const auto* list : { &online_players, &offline_players })
+					for (const ShopUi::TradePlayer& player : *list)
+						ids.push_back(ShopUi::Lower(player.id));
+				std::unordered_set<std::string> with_row;
+				const std::string sql = ShopUi::ShopRowsSql(cross, ids);
+				if (!sql.empty())
+				{
+					const auto rows = db.Query(sql);
+					if (!rows)
+						error = "ArkShop players: " + db.LastError();
+					else
+						for (const ShopDb::DbRow& row : *rows)
+							if (!row.empty() && row[0])
+								with_row.insert(ShopUi::Lower(*row[0]));
+				}
+				if (error.empty())
+					result = ShopUi::BuildCrossList(std::move(online_players), offline_players, with_row);
+			}
+			g_from_worker.Post([result = std::move(result), error]() mutable
+			{
+				OnCrossRefreshed(std::move(result), error);
+			});
+		});
+	}
+
+	// The cluster key of this server for the trade log: -ServerKey= from the launch line, otherwise the
+	// map name (as ArkShop names it in its log).
+	std::string ServerName()
+	{
+		static std::string name;
+		if (!name.empty())
+			return name;
+		int argc = 0;
+		if (LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc))
+		{
+			const std::wstring prefix = L"-serverkey=";
+			for (int i = 0; i < argc && name.empty(); ++i)
+			{
+				std::wstring arg = argv[i];
+				std::wstring lower = arg;
+				for (wchar_t& c : lower)
+					c = static_cast<wchar_t>(std::towlower(c));
+				if (lower.rfind(prefix, 0) == 0 && arg.size() > prefix.size())
+					name = FString(arg.substr(prefix.size()).c_str()).ToStringUTF8();
+			}
+			LocalFree(argv);
+		}
+		if (name.empty())
+		{
+			if (AShooterGameMode* mode = AsaApi::GetApiUtils().GetShooterGameMode())
+			{
+				FString map;
+				mode->GetMapName(&map);
+				name = map.ToStringUTF8();
+			}
+		}
+		return name;
+	}
+
+	void Tell(AShooterPlayerController* controller, const std::string& text)
+	{
+		if (text.empty())
+			return;
+		const FString message = ToFString(text);
+		AsaApi::GetApiUtils().SendChatMessage(controller, ToFString(g_state.trade_texts.sender), L"{}", *message);
+	}
+
+	void PostTradeToDiscord(const std::string& log_line)
+	{
+		const ShopUi::ArkShopDiscord& discord = g_state.discord;
+		if (!g_state.settings.cross.post_to_discord || !discord.enabled || discord.url.empty())
+			return;
+		API::Requests::Get().CreatePostRequest(discord.url,
+			[](bool, std::string, std::unordered_map<std::string, std::string>) {},
+			ShopUi::DiscordBody(log_line, discord.sender_name), std::string("application/json"));
+	}
+
+	// A trade to a player who is not on this map. Same checks and order as ArkShop's /trade: the sender
+	// must have a shop row, no trade to oneself, the receiver must have a shop row (here: refused
+	// rather than created, because ArkShop's function for that is not exported, and adding points to a
+	// missing row would report success and lose them), enough points, spend first, then add, and give
+	// the points back if adding fails. Game thread.
+	void CrossTrade(AShooterPlayerController* controller, const std::string& receiver_text, int amount)
+	{
+		const ShopUi::TradeTexts& texts = g_state.trade_texts;
+		const ArkShopApi::Api shop = ArkShopApi::Resolve();
+		if (!shop.Ready())
+		{
+			if (!g_warned_arkshop_exports)
+			{
+				g_warned_arkshop_exports = true;
+				Log::GetLog()->error("Cross-map trade refused: {}", shop.problem);
+			}
+			Tell(controller, g_state.settings.cross.trade_failed_message);
+			return;
+		}
+
+		const FString sender = AsaApi::GetApiUtils().GetEOSIDFromController(controller);
+		const std::string sender_id = ShopUi::Lower(sender.ToStringUTF8());
+		const std::string receiver_id = ShopUi::Lower(receiver_text);
+		if (!shop.is_player_exists(sender))
+			return;   // as /trade: a player without a shop row gets no answer
+
+		const auto offered = g_cross.names.find(receiver_id);
+		switch (ShopUi::CheckCrossTrade(sender_id, receiver_id, amount, offered != g_cross.names.end()))
+		{
+		case ShopUi::CrossTradeCheck::Ok:
+			break;
+		case ShopUi::CrossTradeCheck::BadAmount:
+			return;
+		case ShopUi::CrossTradeCheck::Self:
+			Tell(controller, texts.cant_give_points);
+			return;
+		case ShopUi::CrossTradeCheck::UnknownReceiver:
+			Tell(controller, texts.no_player);
+			return;
+		}
+
+		const FString receiver = ToFString(receiver_id);
+		const std::string& receiver_name = offered->second;
+		if (!shop.is_player_exists(receiver))
+		{
+			Log::GetLog()->warn("Cross-map trade refused: {} has no ArkShop row (any more)", receiver_id);
+			Tell(controller, texts.no_player);
+			return;
+		}
+		if (shop.get_points(sender) < amount)
+		{
+			Tell(controller, texts.no_points);
+			return;
+		}
+		if (!shop.spend_points(amount, sender))
+		{
+			Log::GetLog()->error("Cross-map trade: taking {} points from {} failed; nothing moved", amount, sender_id);
+			Tell(controller, g_state.settings.cross.trade_failed_message);
+			return;
+		}
+		if (!shop.add_points(amount, receiver))
+		{
+			const bool refunded = shop.add_points(amount, sender);
+			Log::GetLog()->error("Cross-map trade: adding {} points to {} failed; {} {}", amount, receiver_id,
+				refunded ? "refunded to" : "REFUND FAILED for", sender_id);
+			Tell(controller, texts.refund_error);
+			return;
+		}
+
+		Tell(controller, ShopUi::FormatText(texts.sent_points, { std::to_string(amount), receiver_name }));
+		const std::string line = ShopUi::TradeLogLine(ServerName(), AsaApi::IApiUtils::GetSteamName(controller).ToStringUTF8(),
+			sender_id, receiver_name, receiver_id, amount);
+		Log::GetLog()->info("{}", line);
+		PostTradeToDiscord(line);
+	}
+
+	// The trade tab's list: everyone else on this map with a character, then (with cross-map trade on)
+	// the cached players on other maps and offline. When the cache is older than RefreshSeconds a
+	// refresh is queued and the player is sent the list again once it is in.
+	void SendTradePlayers(AShooterPlayerController* controller, UObject* buff, const Binding& binding, bool may_refresh)
+	{
+		const ShopUi::Settings& settings = g_state.settings;
+		std::vector<ShopUi::TradePlayer> same_map;
+		const std::string self = AsaApi::GetApiUtils().GetEOSIDFromController(controller).ToStringUTF8();
+		if (settings.enable_trade)
+		{
+			ForEachPlayer([&](AShooterPlayerController* other)
+			{
+				if (other == controller || other->GetPlayerCharacter() == nullptr)
+					return true;
+				ShopUi::TradePlayer entry;
+				entry.id = AsaApi::GetApiUtils().GetEOSIDFromController(other).ToStringUTF8();
+				if (entry.id.empty())
+					return true;
+				entry.name = AsaApi::GetApiUtils().GetCharacterName(other).ToStringUTF8();
+				entry.tribe = TribeOf(other).name;
+				entry.player_id = std::to_string(other->GetLinkedPlayerID());
+				same_map.push_back(std::move(entry));
+				return true;
+			});
+
+			if (settings.cross.enabled && may_refresh && g_worker
+				&& g_clock - g_cross.refreshed_at >= settings.cross.refresh_seconds)
+			{
+				if (std::find(g_waiting_for_list.begin(), g_waiting_for_list.end(), self) == g_waiting_for_list.end())
+					g_waiting_for_list.push_back(self);
+				RequestCrossRefresh();
+			}
+		}
+		static const std::vector<ShopUi::TradePlayer> kNone;
+		const std::vector<ShopUi::TradePlayer>& cross = settings.enable_trade && settings.cross.enabled ? g_cross.players : kNone;
+		const std::vector<ShopUi::TradePlayer> list = ShopUi::MergeTradeList(same_map, cross, self,
+			settings.cross.max_entries, settings.cross.max_list_chars);
+		CallString(buff, binding, ShopUi::kRefreshTradePlayersReturn, ToFString(ShopUi::TradePlayersJson(list)));
 	}
 
 	// ------------------------------------------------------------------------------------------
@@ -677,7 +1021,7 @@ namespace
 			SendPermissions(player, binding);
 			return;
 		case ShopUi::kRefreshTradePlayers:
-			SendTradePlayers(player, binding);
+			SendTradePlayers(player.controller, player.buff, binding, true);
 			return;
 		case ShopUi::kOpenUI:
 			line = ShopUi::BareLine(commands.shop);
@@ -698,6 +1042,21 @@ namespace
 			line = ShopUi::SellLine(commands, incoming.text, incoming.number);
 			break;
 		case ShopUi::kOnTradeTry:
+			// A receiver on this map goes through ArkShop's /trade; anyone else (cross-map trade on)
+			// is handled here.
+			if (g_state.settings.enable_trade && g_state.settings.cross.enabled && ShopUi::IsSafeWord(incoming.text)
+				&& AsaApi::GetApiUtils().FindPlayerFromEOSID(ToFString(incoming.text)) == nullptr)
+			{
+				const std::uint64_t key = static_cast<std::uint64_t>(player.controller->GetLinkedPlayerID()) * ShopUi::kFnCount
+					+ static_cast<std::uint64_t>(incoming.fn);
+				if (g_limiter.Allow(key, GetTickCount64(), g_state.settings.min_action_interval_ms))
+				{
+					if (g_state.settings.log_actions)
+						Log::GetLog()->info("Action: cross-map trade {} {}", incoming.text, incoming.number);
+					CrossTrade(player.controller, incoming.text, incoming.number);
+				}
+				return;
+			}
 			line = ShopUi::TradeLine(commands, g_state.settings, incoming.text, incoming.number);
 			break;
 		default:
@@ -799,6 +1158,7 @@ namespace
 			if (g_game_thread.load(std::memory_order_relaxed) == 0)
 				g_game_thread.store(GetCurrentThreadId());
 			++g_clock;
+			g_from_worker.Drain();
 
 			const Binding* binding = g_binding.load(std::memory_order_acquire);
 			if (binding == nullptr)
@@ -858,6 +1218,7 @@ namespace
 			report = "reload failed, old settings kept: " + error;
 			return false;
 		}
+		ApplyCrossSettings();
 		const Binding* binding = g_binding.load(std::memory_order_acquire);
 		if (binding == nullptr)
 		{
@@ -902,6 +1263,10 @@ namespace
 			+ ", chunk size " + std::to_string(g_state.settings.chunk_size)
 			+ "\nplayers " + std::to_string(players) + ", with buff " + std::to_string(with_buff)
 			+ ", buff reports the mod " + std::to_string(with_mod)
+			+ "\ncross-map trade: " + (!g_state.settings.cross.enabled ? std::string("off")
+				: std::to_string(g_cross.players.size()) + " players cached"
+					+ (g_cross.refreshed_at < 0 ? std::string(", not refreshed yet") : ", refreshed " + std::to_string(g_clock - g_cross.refreshed_at) + " s ago")
+					+ (g_last_db_error.empty() ? std::string() : ", last error: " + g_last_db_error))
 			+ "\ncommands: " + commands.shop + " " + commands.points + " " + commands.kit + " " + commands.buy_kit + " "
 			+ commands.buy + " " + commands.sell + " " + commands.trade;
 	}
@@ -1079,6 +1444,8 @@ extern "C" __declspec(dllexport) void Plugin_Init()
 	std::string error;
 	if (!LoadState(error))
 		Log::GetLog()->error("Config not loaded, the shop window stays empty until {} succeeds: {}", kReloadCommand, error);
+	else
+		ApplyCrossSettings();
 
 	g_bind_tries_left = 24;   // every 5 seconds for the first two minutes after the map has loaded
 
@@ -1113,5 +1480,6 @@ extern "C" __declspec(dllexport) void Plugin_Unload()
 	AsaApi::GetCommands().RemoveConsoleCommand(kStatusCommand);
 	AsaApi::GetCommands().RemoveRconCommand(kStatusCommand);
 
+	StopWorker();
 	g_bindings.clear();
 }

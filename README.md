@@ -13,9 +13,10 @@ Server plugin that connects [ArkShop](https://github.com/ArkServerApi/ASA-Plugin
 window of the MX-E Ark Shop UI mod. ArkShop looks for a plugin of this name to open a player's shop
 window and to keep the points and kits shown in it current; the mod reports what the player clicks.
 This plugin passes each on to the other, and gives the mod the shop content from ArkShop's config. It
-is built from source, so it works with a self-built ArkShop.
+is built from source, so it works with a self-built ArkShop. Optionally the trade tab also offers players
+on the cluster's other maps and offline players (`Plugin.CrossServerTrade`).
 
-**Status: in use on the live cluster.** Every feature tested in game: shop window (hotkey and `/shop`), buy item, buy kit, redeem, sell, trade, points, reload. Private use on the owner's own servers; not published.
+**Status: in use on the live cluster.** Every feature tested in game: shop window (hotkey and `/shop`), buy item, buy kit, redeem, sell, trade, points, reload. Cross-map/offline trade (1.1) built, not yet tested in game. Private use on the owner's own servers; not published.
 
 | Folder | Game | Server API | Player key |
 |---|---|---|---|

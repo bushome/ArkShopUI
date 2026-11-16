@@ -8,6 +8,28 @@
     "EnableTrade": true,
     "RequireHasMod": true,
     "LogActions": false,
-    "HideEmptyKits": true
+    "HideEmptyKits": true,
+    "CrossServerTrade": {
+      "Enabled": false,
+      "IncludeOffline": false,
+      "OfflineDays": 14,
+      "MaxEntries": 100,
+      "MaxTradeListChars": 16000,
+      "RefreshSeconds": 10,
+      "PostToArkShopDiscord": true,
+      "TradeFailedMessage": "<RichColor Color=\"1, 0, 0, 1\">The trade could not be completed. No points were moved.</>",
+      "Mysql": {
+        "Host": "127.0.0.1",
+        "Port": 3306,
+        "User": "arkshopui",
+        "Password": "change-me",
+        "Ssl": false
+      },
+      "Tables": {
+        "PlayersOnline": "servercomms.players_online",
+        "Characters": "playerlogin.characters",
+        "ShopPlayers": "shopasa.arkshopplayers"
+      }
+    }
   }
 }

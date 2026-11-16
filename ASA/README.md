@@ -31,6 +31,25 @@ Connects ArkShop to the in-game shop window of the MX-E Ark Shop UI mod (`/FC_Ar
   map has loaded, and each function's parameters are compared with what the plugin was written
   against. If a mod update changed them, the plugin logs the differences and stays off; ArkShop then
   works through chat only.
+- **Cross-map and offline trade** (`Plugin.CrossServerTrade`, off by default). ArkShop's `/trade`
+  only finds a receiver on the same map. With this on, the trade tab also lists players online on the
+  cluster's other maps (ServerComms' `players_online`) and, with `IncludeOffline`, characters seen
+  within `OfflineDays` (PlayerLogin's `characters`, which keeps each character's name and tribe), in
+  that order after the players on this map. Only players with an ArkShop row are listed. The list is
+  read on a worker thread through a read-only MariaDB user and reused for `RefreshSeconds`; when it is
+  older, opening the trade tab shows the cached list at once and the fresh one a moment later. Every
+  trade list is capped at `MaxEntries` players and `MaxTradeListChars` characters.
+
+  A trade to a player on this map still goes through `/trade`. A trade to anyone else is done by the
+  plugin through ArkShop's exported functions (`IsPlayerExists`, `GetPoints`, `SpendPoints`,
+  `AddPoints`, looked up at runtime), following `/trade`: the receiver must be one of the players the
+  server offered, not the sender, and have an ArkShop row (refused rather than created: adding points
+  to a missing row would report success and lose them); the sender needs enough points; points are
+  taken, then given, and refunded if giving fails. The sender gets ArkShop's own messages; the
+  receiver sees the new balance the next time they open the shop (no message reaches another map).
+  Each trade is logged in the plugin log in ArkShop's trade-line format and, with
+  `PostToArkShopDiscord`, posted to ArkShop's Discord webhook. Needs every map on the same ArkShop
+  MySQL database.
 - **Cost.** The hook runs for every `ProcessEvent` call on the server. For objects other than the
   mod's buff and world object it does one load and two compares.
 - **Safety.** Lines issued for a player that no chat command takes (ArkShop not running) are swallowed
@@ -49,11 +68,13 @@ This folder has no `extern\AsaApi` submodule yet, so `AsaApiDir` must point at a
 
 Open `ArkShopUI.sln`, select **Release / x64**, build.
 
-`fmt` comes from vcpkg through the manifest in `vcpkg.json` (Visual Studio's bundled vcpkg; triplet
-`x64-windows-static-md`). No other libraries are linked; Permissions is looked up at runtime.
+`fmt` and `libmariadb` come from vcpkg through the manifest in `vcpkg.json` (Visual Studio's bundled
+vcpkg; triplet `x64-windows-static-md`); libmariadb is linked statically, so nothing extra ships with
+the plugin. Permissions and ArkShop are looked up at runtime.
 
 The result is `out\ArkShopUI\`, containing `ArkShopUI.dll`, its `.pdb`, `PluginInfo.json`,
-`config.json`, `config.commented.json` and `THIRD-PARTY-NOTICES.md`.
+`config.json`, `config.commented.json`, `THIRD-PARTY-NOTICES.md`, `LICENSE-LGPL-2.1.txt` and
+`arkshopui-user.sql`.
 
 After building, check the exports. ArkShop does not check that they exist:
 
@@ -75,6 +96,16 @@ must list `CanUseMod`, `EnsureBuff`, `PlayerKits`, `Reload`, `RequestUI`, `Updat
    characters)` a few seconds after the map has loaded.
 
 Needs the ArkShop and Permissions plugins and the shop UI mod on the server.
+
+**Cross-map trade (optional).** Before setting `Plugin.CrossServerTrade.Enabled` to `true`:
+
+1. Every map's ArkShop `config.json` has `Mysql.UseMysql: true` and points at the same database.
+2. ServerComms runs on every map (for `players_online`); for offline players, PlayerLogin 1.2 or later
+   runs on every map (it fills in `characters.name` / `tribe_name`).
+3. Create the read-only user once: `arkshopui-user.sql` (change the password; adjust database and table
+   names if yours differ) and put the password in `Plugin.CrossServerTrade.Mysql`.
+4. `ArkShopUI.Reload`, then `ArkShopUI.Status` shows `cross-map trade: N players cached` after the trade
+   tab has been opened once.
 
 ## config.json
 
@@ -98,6 +129,16 @@ file).
 | `Plugin.EnableTrade` | `true` | `false`: the trade tab lists nobody and trade requests are ignored. |
 | `Plugin.RequireHasMod` | `true` | Only open the window for a player whose client has reported the mod. Set `false` if the window never opens although the mod is installed. |
 | `Plugin.LogActions` | `false` | Write every shop action (the command issued for the player) to the plugin log. |
+| `Plugin.CrossServerTrade.Enabled` | `false` | List players on other maps (and offline) in the trade tab and let the plugin carry out trades to them. See "How it works". |
+| `Plugin.CrossServerTrade.IncludeOffline` | `false` | Also list offline players, most recently seen first. |
+| `Plugin.CrossServerTrade.OfflineDays` | `14` | Offline players are listed if seen within this many days, 1 to 365. |
+| `Plugin.CrossServerTrade.MaxEntries` | `100` | Most players in a trade list, 1 to 500. Applies to every trade list, also with `Enabled` false. |
+| `Plugin.CrossServerTrade.MaxTradeListChars` | `16000` | A trade list is cut before its text passes this length, 2000 to 20000; a list with any non-ASCII name counts double. Applies to every trade list. |
+| `Plugin.CrossServerTrade.RefreshSeconds` | `10` | The list from the database is reused this long, 2 to 300 s. |
+| `Plugin.CrossServerTrade.PostToArkShopDiscord` | `true` | Post each cross-map trade to ArkShop's Discord webhook (ArkShop's `General.Discord`). |
+| `Plugin.CrossServerTrade.TradeFailedMessage` | red text | Shown when a trade could not be carried out; no points moved. |
+| `Plugin.CrossServerTrade.Mysql` | `127.0.0.1:3306`, user `arkshopui` | Read-only connection: `Host`, `Port`, `User`, `Password`, `Ssl`. Changes restart the connection on reload. |
+| `Plugin.CrossServerTrade.Tables` | see config | `PlayersOnline`, `Characters`, `ShopPlayers` as `database.table`. |
 | `Plugin.HideEmptyKits` | `true` | The stash view lists only kits the player holds at least one of. `false` lists every kit in ArkShop's config, including those at 0. Takes effect the next time the player's kits are sent (opening the shop, buying or redeeming a kit). |
 
 A wrong value keeps its default (or the nearest allowed value) and logs a warning. A file that can't be
@@ -111,7 +152,7 @@ RCON and admin console (in game the player must be an admin).
 | Command | What it does |
 |---|---|
 | `ArkShopUI.Reload` | Re-read this plugin's `config.json` and ArkShop's, give the new shop content to the mod and have every client fetch it again. Errors are reported and the old settings kept. |
-| `ArkShopUI.Status` | Hook state, whether the mod was found, size of the shop content and whether it was sent, how many players carry the buff and have reported the mod, and the command words in use. |
+| `ArkShopUI.Status` | Hook state, whether the mod was found, size of the shop content and whether it was sent, how many players carry the buff and have reported the mod, the cross-map trade cache (size, age, last database error) and the command words in use. |
 
 `ArkShop.Reload` runs the same reload after ArkShop has re-read its own config.
 
@@ -126,12 +167,16 @@ RCON and admin console (in game the player must be an admin).
 | Window opens but is empty | The shop content was not sent: `ArkShopUI.Status` shows its size and "(not sent)". Check the log for a config error, fix, reload. |
 | Buttons do nothing, log says `No chat command took "..."` | ArkShop is not running (its log says why), or its command words were changed without a reload. |
 | Buttons do nothing, no log line | Set `Plugin.LogActions` to `true` and reload: if no `Action:` lines appear, the hook is not installed (see `ArkShopUI.Status`). |
+| `Cross-map trade list not refreshed: ...` | The database read failed; the previous list stays in use. "Access denied" / "command denied": the user or its grants (`arkshopui-user.sql`). "doesn't exist": a name in `Tables`. The next success is logged. |
+| Cross-map trade answers "Player doesn't exist" | The receiver has no ArkShop row, or the list was refreshed without them. |
+| `Cross-map trade refused: ArkShop.dll has no export ...` | The ArkShop build does not export the point functions; trades to other maps answer with `TradeFailedMessage`. Same-map trade is unaffected. |
 | Permission-restricted entries are missing for everyone | The Permissions plugin is not loaded; the log says so once. |
 
 ## Tests
 
 `tests\logic_tests.cpp` covers config parsing and warnings, the command words and command lines, the
-shop content string, the groups and trade strings, the action limiter and the function list. It needs
+shop content string, the groups and trade strings, the action limiter, the function list, and the
+cross-map trade logic (settings, queries, list building and size limit, texts, log line, checks). It needs
 no game, server API DLL or Windows:
 
 ```
@@ -149,6 +194,9 @@ The engine side (`src\Main.cpp`) can only be checked on a server.
 | `src\Main.cpp` | Engine side: finding the mod, the `ProcessEvent` hook, calls on the mod's objects, the six functions ArkShop calls, commands. |
 | `src\ShopUiLogic.h` | Game-free part: settings, command lines, shop content, the mod functions relied on. |
 | `src\PermissionsApi.h` | Runtime lookup of the Permissions plugin's group list. |
+| `src\ArkShopApi.h` | Runtime lookup of ArkShop's point functions (cross-map trade). |
+| `src\Database.h` | MariaDB connection and worker thread (cross-map trade). |
+| `sql\arkshopui-user.sql` | Creates the read-only database user for cross-map trade. |
 | `configs\config.json` | Shipped settings. |
 | `configs\config.commented.json` | Same values with an explanation per setting. |
 | `configs\PluginInfo.json` | Plugin description for AsaApi. |
