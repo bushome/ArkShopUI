@@ -21,7 +21,7 @@ ENDORSED BY OR SUPPORTED BY THE ARKSERVERAPI TEAM (ASAAPI, ARKSHOP), THE OFFICIA
 AUTHOR OF THE MX-E ARK SHOP UI MOD IN ANY CAPACITY. DO NOT ASK THEM FOR SUPPORT WITH IT. YOU ACCEPT ANY AND
 ALL RISK USING ANY PART OF THIS PROJECT FOR YOUR USE. THAT SAID, READ BELOW.....
 
-**Status: in use on the live cluster.** Every feature tested in game: shop window (hotkey and `/shop`), buy item, buy kit, redeem, sell, trade, points, reload. Cross-map and offline trade (1.1) tested in game and in use. Private use on the owner's own servers; not published.
+**Status: in use on the live cluster.** Every feature tested in game: shop window (hotkey and `/shop`), buy item, buy kit, redeem, sell, trade, points, reload. Cross-map and offline trade (1.1) tested in game and in use on every server; the offline marker in the trade list (`OfflineMarker`) is built but not yet deployed. Private use on the owner's own servers; not published.
 
 | Folder | Game | Server API | Player key |
 |---|---|---|---|
