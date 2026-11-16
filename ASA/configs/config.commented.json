@@ -86,6 +86,11 @@
       // plugin's log.
       "PostToArkShopDiscord": true,
 
+      // Put in front of offline players' names in the trade list, so players can tell them from
+      // players who are online. Display only: the trade goes by the player's id, and the search box
+      // still finds the name. "" for no marker. At most 32 characters.
+      "OfflineMarker": "* ",
+
       // Shown to the sender when a trade could not be carried out (ArkShop not running, a
       // database error). No points have moved when this is shown.
       "TradeFailedMessage": "<RichColor Color=\"1, 0, 0, 1\">The trade could not be completed. No points were moved.</>",

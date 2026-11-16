@@ -917,7 +917,7 @@ namespace
 		static const std::vector<ShopUi::TradePlayer> kNone;
 		const std::vector<ShopUi::TradePlayer>& cross = settings.enable_trade && settings.cross.enabled ? g_cross.players : kNone;
 		const std::vector<ShopUi::TradePlayer> list = ShopUi::MergeTradeList(same_map, cross, self,
-			settings.cross.max_entries, settings.cross.max_list_chars);
+			settings.cross.max_entries, settings.cross.max_list_chars, settings.cross.offline_marker);
 		CallString(buff, binding, ShopUi::kRefreshTradePlayersReturn, ToFString(ShopUi::TradePlayersJson(list)));
 	}
 

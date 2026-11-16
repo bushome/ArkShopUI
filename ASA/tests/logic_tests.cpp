@@ -255,19 +255,19 @@ static void TestCrossTrade()
 	const CrossTradeSettings defaults = ParseSettings(Json("{}")).cross;
 	CHECK(!defaults.enabled && !defaults.include_offline);
 	CHECK(defaults.offline_days == 14 && defaults.max_entries == 100 && defaults.max_list_chars == 16000);
-	CHECK(defaults.refresh_seconds == 10 && defaults.post_to_discord);
+	CHECK(defaults.refresh_seconds == 10 && defaults.post_to_discord && defaults.offline_marker == "* ");
 	CHECK(defaults.db.host == "127.0.0.1" && defaults.db.port == 3306 && defaults.db.user == "arkshopui" && !defaults.db.ssl);
 	CHECK(defaults.players_online_table == "servercomms.players_online");
 
 	const Settings set = ParseSettings(Json(R"({ "Plugin": { "CrossServerTrade": {
 		"Enabled": true, "IncludeOffline": true, "OfflineDays": 30, "MaxEntries": 50, "MaxTradeListChars": 9000,
-		"RefreshSeconds": 5, "PostToArkShopDiscord": false, "TradeFailedMessage": "nope",
+		"RefreshSeconds": 5, "PostToArkShopDiscord": false, "TradeFailedMessage": "nope", "OfflineMarker": "",
 		"Mysql": { "Host": "db", "Port": 3307, "User": "u", "Password": "p", "Ssl": true },
 		"Tables": { "PlayersOnline": "sc.po", "Characters": "chars", "ShopPlayers": "shop.ArkShopPlayers" } } } })"));
 	CHECK(set.warnings.empty());
 	CHECK(set.cross.enabled && set.cross.include_offline && set.cross.offline_days == 30);
 	CHECK(set.cross.max_entries == 50 && set.cross.max_list_chars == 9000 && set.cross.refresh_seconds == 5);
-	CHECK(!set.cross.post_to_discord && set.cross.trade_failed_message == "nope");
+	CHECK(!set.cross.post_to_discord && set.cross.trade_failed_message == "nope" && set.cross.offline_marker.empty());
 	CHECK(set.cross.db.host == "db" && set.cross.db.port == 3307 && set.cross.db.user == "u" && set.cross.db.password == "p" && set.cross.db.ssl);
 	CHECK(set.cross.characters_table == "chars" && set.cross.shop_players_table == "shop.ArkShopPlayers");
 	// The plugin's settings (database password included) never reach the mod.
@@ -285,6 +285,12 @@ static void TestCrossTrade()
 	CHECK(bad.cross.characters_table == "playerlogin.characters");
 	CHECK(bad.cross.shop_players_table == "shopasa.arkshopplayers");
 	CHECK(bad.warnings.size() == 10);
+	CHECK(ParseSettings(Json(R"({ "Plugin": { "CrossServerTrade": { "OfflineMarker": "(off) " } } })")).cross.offline_marker == "(off) ");
+	const Settings bad_marker = ParseSettings(Json(R"({ "Plugin": { "CrossServerTrade": { "OfflineMarker": "a\nb" } } })"));
+	CHECK(bad_marker.cross.offline_marker == "* " && bad_marker.warnings.size() == 1);
+	const Settings long_marker = ParseSettings(Json(R"({ "Plugin": { "CrossServerTrade": { "OfflineMarker": "0123456789012345678901234567890123" } } })"));
+	CHECK(long_marker.cross.offline_marker == "* " && long_marker.warnings.size() == 1);
+	CHECK(ParseSettings(Json(R"({ "Plugin": { "CrossServerTrade": { "OfflineMarker": 5 } } })")).cross.offline_marker == "* ");
 	CHECK(ParseSettings(Json(R"({ "Plugin": { "CrossServerTrade": 1 } })")).warnings.size() == 1);
 	CHECK(ParseSettings(Json(R"({ "Plugin": { "CrossServerTrade": { "Mysql": [], "Tables": 2 } } })")).warnings.size() == 2);
 
@@ -313,6 +319,7 @@ static void TestCrossTrade()
 	CHECK(list.size() == 4);
 	CHECK(list[0].name == "Amy" && list[0].id == a);   // id lower-cased
 	CHECK(list[1].name == "zed" && list[2].name == "Old" && list[3].name == "Older");
+	CHECK(!list[0].offline && !list[1].offline && list[2].offline && list[3].offline);
 
 	// Merged per request: this map first, self removed, no repeats, count limit.
 	const std::vector<TradePlayer> here = { P("Here", c), P("Me", a) };
@@ -321,6 +328,12 @@ static void TestCrossTrade()
 	CHECK(merged[0].name == "Here" && merged[1].name == "zed" && merged[2].name == "Old" && merged[3].name == "Older");
 	CHECK(MergeTradeList(here, list, "A" + std::string(31, 'a'), 2, 16000).size() == 2);
 	CHECK(MergeTradeList({}, {}, a, 100, 16000).empty());
+	// Offline names get the marker; the id (what the trade uses) does not change.
+	merged = MergeTradeList(here, list, a, 100, 16000, "* ");
+	CHECK(merged[0].name == "Here" && merged[1].name == "zed" && merged[2].name == "* Old" && merged[3].name == "* Older");
+	CHECK(merged[2].id == d);
+	CHECK(TradePlayersJson(merged).find("\"Name\":\"* Old\"") != std::string::npos);
+	CHECK(MergeTradeList(here, list, a, 100, 16000, "")[2].name == "Old");
 
 	// Size limit: the JSON never passes it, and the size estimate matches the real text exactly.
 	std::vector<TradePlayer> many;
@@ -408,7 +421,7 @@ static void CheckFile(const std::string& path, bool shipped)
 		const CrossTradeSettings& cross = settings.cross;
 		CHECK(!cross.enabled && !cross.include_offline);
 		CHECK(cross.offline_days == 14 && cross.max_entries == 100 && cross.max_list_chars == 16000);
-		CHECK(cross.refresh_seconds == 10 && cross.post_to_discord);
+		CHECK(cross.refresh_seconds == 10 && cross.post_to_discord && cross.offline_marker == "* ");
 		CHECK(cross.db.host == "127.0.0.1" && cross.db.port == 3306 && cross.db.user == "arkshopui" && !cross.db.ssl);
 		CHECK(cross.players_online_table == "servercomms.players_online" && cross.characters_table == "playerlogin.characters"
 			&& cross.shop_players_table == "shopasa.arkshopplayers");

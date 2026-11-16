@@ -43,6 +43,7 @@ namespace ShopUi
 	constexpr int kDefaultRefreshSeconds = 10;
 	constexpr int kMinRefreshSeconds = 2;
 	constexpr int kMaxRefreshSeconds = 300;
+	constexpr std::size_t kMaxOfflineMarker = 32;
 
 	struct DbSettings
 	{
@@ -72,6 +73,7 @@ namespace ShopUi
 		std::string players_online_table = "servercomms.players_online";
 		std::string characters_table = "playerlogin.characters";
 		std::string shop_players_table = "shopasa.arkshopplayers";
+		std::string offline_marker = "* ";                  // put in front of offline players' names in the list
 		std::string trade_failed_message = "<RichColor Color=\"1, 0, 0, 1\">The trade could not be completed. No points were moved.</>";
 	};
 
@@ -156,6 +158,21 @@ namespace ShopUi
 			kMaxRefreshSeconds, warnings);
 		cross.post_to_discord = ReadBool(section, "PostToArkShopDiscord", true, warnings);
 		cross.trade_failed_message = ReadString(section, "TradeFailedMessage", cross.trade_failed_message, warnings);
+		cross.offline_marker = ReadString(section, "OfflineMarker", cross.offline_marker, warnings);
+		if (cross.offline_marker.size() > kMaxOfflineMarker)
+		{
+			warnings.push_back("OfflineMarker must be at most " + std::to_string(kMaxOfflineMarker) + " characters; using \"* \"");
+			cross.offline_marker = "* ";
+		}
+		for (const char c : cross.offline_marker)
+		{
+			if (static_cast<unsigned char>(c) < 0x20 || c == 0x7F)
+			{
+				warnings.push_back("OfflineMarker must not contain control characters; using \"* \"");
+				cross.offline_marker = "* ";
+				break;
+			}
+		}
 
 		const auto mysql = section.find("Mysql");
 		if (mysql != section.end())
@@ -341,6 +358,7 @@ namespace ShopUi
 		std::string tribe;
 		std::string id;          // the id the trade command is given (EOS id)
 		std::string player_id;   // in-game player id
+		bool offline = false;    // listed from the offline characters (cross-map trade)
 	};
 
 	inline std::string TradePlayersJson(const std::vector<TradePlayer>& players)
@@ -596,18 +614,19 @@ namespace ShopUi
 		});
 		std::vector<TradePlayer> out;
 		std::unordered_set<std::string> seen;
-		const auto take = [&](const std::vector<TradePlayer>& rows)
+		const auto take = [&](const std::vector<TradePlayer>& rows, bool offline_rows)
 		{
 			for (TradePlayer row : rows)
 			{
 				row.id = Lower(row.id);
+				row.offline = offline_rows;
 				if (!IsEosId(row.id) || with_shop_row.count(row.id) == 0 || !seen.insert(row.id).second)
 					continue;
 				out.push_back(std::move(row));
 			}
 		};
-		take(online);
-		take(offline);
+		take(online, false);
+		take(offline, true);
 		return out;
 	}
 
@@ -627,11 +646,12 @@ namespace ShopUi
 	}
 
 	// The trade list sent to one player: players on this map first, then the cross-map list; without
-	// the player themselves and without repeats. Stops at max_entries, or before the JSON would pass
+	// the player themselves and without repeats. Offline players' names get offline_marker in front
+	// (display only: the trade itself goes by the id). Stops at max_entries, or before the JSON would pass
 	// max_chars. A string with any non-ASCII character goes over the network as UTF-16, so it is
 	// counted at twice its length.
 	inline std::vector<TradePlayer> MergeTradeList(const std::vector<TradePlayer>& same_map, const std::vector<TradePlayer>& cross,
-		const std::string& self_id, int max_entries, int max_chars)
+		const std::string& self_id, int max_entries, int max_chars, const std::string& offline_marker = "")
 	{
 		std::vector<TradePlayer> out;
 		std::unordered_set<std::string> seen;
@@ -641,10 +661,12 @@ namespace ShopUi
 		bool full = false;
 		const auto take = [&](const std::vector<TradePlayer>& rows)
 		{
-			for (const TradePlayer& row : rows)
+			for (TradePlayer row : rows)
 			{
 				if (full)
 					return;
+				if (row.offline)
+					row.name = offline_marker + row.name;
 				const std::string id = Lower(row.id);
 				if (id.empty() || id == self || seen.count(id) != 0)
 					continue;
@@ -663,7 +685,7 @@ namespace ShopUi
 				bytes = next_bytes;
 				wide = next_wide;
 				seen.insert(id);
-				out.push_back(row);
+				out.push_back(std::move(row));
 			}
 		};
 		take(same_map);

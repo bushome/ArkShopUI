@@ -35,7 +35,8 @@ Connects ArkShop to the in-game shop window of the MX-E Ark Shop UI mod (`/FC_Ar
   only finds a receiver on the same map. With this on, the trade tab also lists players online on the
   cluster's other maps (ServerComms' `players_online`) and, with `IncludeOffline`, characters seen
   within `OfflineDays` (PlayerLogin's `characters`, which keeps each character's name and tribe), in
-  that order after the players on this map. Only players with an ArkShop row are listed. The list is
+  that order after the players on this map. Offline players' names carry `OfflineMarker` (`* ` by
+  default) in front. Only players with an ArkShop row are listed. The list is
   read on a worker thread through a read-only MariaDB user and reused for `RefreshSeconds`; when it is
   older, opening the trade tab shows the cached list at once and the fresh one a moment later. Every
   trade list is capped at `MaxEntries` players and `MaxTradeListChars` characters.
@@ -140,6 +141,7 @@ file).
 | `Plugin.CrossServerTrade.MaxTradeListChars` | `16000` | A trade list is cut before its text passes this length, 2000 to 20000; a list with any non-ASCII name counts double. Applies to every trade list. |
 | `Plugin.CrossServerTrade.RefreshSeconds` | `10` | The list from the database is reused this long, 2 to 300 s. |
 | `Plugin.CrossServerTrade.PostToArkShopDiscord` | `true` | Post each cross-map trade to ArkShop's Discord webhook (ArkShop's `General.Discord`). |
+| `Plugin.CrossServerTrade.OfflineMarker` | `"* "` | Put in front of offline players' names in the trade list. Display only; `""` for none. At most 32 characters. |
 | `Plugin.CrossServerTrade.TradeFailedMessage` | red text | Shown when a trade could not be carried out; no points moved. |
 | `Plugin.CrossServerTrade.Mysql` | `127.0.0.1:3306`, user `arkshopui` | Read-only connection: `Host`, `Port`, `User`, `Password`, `Ssl`. Changes restart the connection on reload. |
 | `Plugin.CrossServerTrade.Tables` | see config | `PlayersOnline`, `Characters`, `ShopPlayers` as `database.table`. |

@@ -17,6 +17,7 @@
       "MaxTradeListChars": 16000,
       "RefreshSeconds": 10,
       "PostToArkShopDiscord": true,
+      "OfflineMarker": "* ",
       "TradeFailedMessage": "<RichColor Color=\"1, 0, 0, 1\">The trade could not be completed. No points were moved.</>",
       "Mysql": {
         "Host": "127.0.0.1",
