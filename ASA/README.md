@@ -186,7 +186,7 @@ cross-map trade logic (settings, queries, list building and size limit, texts, l
 no game, server API DLL or Windows:
 
 ```
-cl /std:c++20 /EHsc /I C:\Dev\AsaApi\AsaApi\Core\Public /I src tests\logic_tests.cpp
+cl /std:c++20 /EHsc /I C:\Dev\Api\AsaApi\AsaApi\Core\Public /I src tests\logic_tests.cpp
 logic_tests.exe configs\config.json --shipped
 logic_tests.exe configs\config.commented.json --shipped
 ```

@@ -2,7 +2,7 @@
 //
 // Build and run from the project folder (any C++20 compiler; point the first include path at the
 // server API's Core\Public folder, which holds json.hpp):
-//   cl /std:c++20 /EHsc /I C:\Dev\AsaApi\AsaApi\Core\Public /I src tests\logic_tests.cpp && logic_tests.exe configs\config.json
+//   cl /std:c++20 /EHsc /I C:\Dev\Api\AsaApi\AsaApi\Core\Public /I src tests\logic_tests.cpp && logic_tests.exe configs\config.json
 //   clang++ -std=c++20 -I extern/AsaApi/AsaApi/Core/Public -I src tests/logic_tests.cpp -o logic_tests && ./logic_tests configs/config.json
 //
 // The optional argument is a config.json to validate. Add --shipped after it to also check the file
