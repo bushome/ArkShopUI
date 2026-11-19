@@ -13,6 +13,7 @@
     <ClInclude Include="src\ArkShopApi.h" />
     <ClInclude Include="src\Database.h" />
     <ClInclude Include="src\PermissionsApi.h" />
+    <ClInclude Include="src\PlayerDirectory.h" />
     <ClInclude Include="src\ShopUiLogic.h" />
   </ItemGroup>
   <ItemGroup>
@@ -22,6 +23,7 @@
     <None Include="configs\config.commented.json" />
     <None Include="configs\PluginInfo.json" />
     <None Include="sql\arkshopui-user.sql" />
+    <None Include="sql\arkshopui-builtin.sql" />
   </ItemGroup>
   <PropertyGroup Label="Globals">
     <VCProjectVersion>17.0</VCProjectVersion>
@@ -94,7 +96,8 @@ copy /y "$(ProjectDir)configs\config.json" "$(TargetDir)ArkShopUI\"
 copy /y "$(ProjectDir)configs\config.commented.json" "$(TargetDir)ArkShopUI\"
 copy /y "$(SolutionDir)..\THIRD-PARTY-NOTICES.md" "$(TargetDir)ArkShopUI\"
 copy /y "$(SolutionDir)..\LICENSE-LGPL-2.1.txt" "$(TargetDir)ArkShopUI\"
-copy /y "$(ProjectDir)sql\arkshopui-user.sql" "$(TargetDir)ArkShopUI\"</Command>
+copy /y "$(ProjectDir)sql\arkshopui-user.sql" "$(TargetDir)ArkShopUI\"
+copy /y "$(ProjectDir)sql\arkshopui-builtin.sql" "$(TargetDir)ArkShopUI\"</Command>
       <Message>Assembling out\ArkShopUI\ plugin folder</Message>
     </PostBuildEvent>
   </ItemDefinitionGroup>

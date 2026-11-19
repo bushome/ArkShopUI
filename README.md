@@ -21,7 +21,13 @@ ENDORSED BY OR SUPPORTED BY THE ARKSERVERAPI TEAM (ASAAPI, ARKSHOP), THE OFFICIA
 AUTHOR OF THE MX-E ARK SHOP UI MOD IN ANY CAPACITY. DO NOT ASK THEM FOR SUPPORT WITH IT. YOU ACCEPT ANY AND
 ALL RISK USING ANY PART OF THIS PROJECT FOR YOUR USE. THAT SAID, READ BELOW.....
 
-**Status: in use on the live cluster.** Every feature tested in game: shop window (hotkey and `/shop`), buy item, buy kit, redeem, sell, trade, points, reload. Cross-map and offline trade (1.1) tested in game and in use on every server; the offline marker in the trade list (`OfflineMarker`) is built but not yet deployed. Private use on the owner's own servers; not published.
+**Status: in use on the live cluster.** Every feature tested in game: shop window (hotkey and `/shop`), buy item, buy kit, redeem, sell, trade, points, reload. Cross-map and offline trade (1.1) tested in game and in use on every server. The new build's first-login UI, online/offline recipient display and offline marker (`OfflineMarker`) were verified on the test server on Nov 18; live rollout of that build remains pending. Private use on the owner's own servers; not published.
+
+Version 1.2 adds optional built-in player tracking for cross-map/offline trading without ServerComms
+or PlayerLogin. `PlayerDirectorySource` defaults to `ExternalPlugins`, preserving existing configs.
+BuiltIn tracking, correct database online/offline state and trade-list rendering were also reported
+working on the test server on Nov 18. Its failure/recovery and remaining regression checks precede
+live rollout; see [ASA setup](ASA/README.md#install). BuiltIn requires its own shared tracking table.
 
 | Folder | Game | Server API | Player key |
 |---|---|---|---|

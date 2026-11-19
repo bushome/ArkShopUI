@@ -44,6 +44,18 @@ namespace ShopUi
 	constexpr int kMinRefreshSeconds = 2;
 	constexpr int kMaxRefreshSeconds = 300;
 	constexpr std::size_t kMaxOfflineMarker = 32;
+	enum class DirectorySource { ExternalPlugins, BuiltIn };
+
+	inline const char* DirectorySourceName(DirectorySource source)
+	{
+		return source == DirectorySource::BuiltIn ? "BuiltIn" : "ExternalPlugins";
+	}
+
+	inline bool IsDirectoryServerKey(const std::string& key)
+	{
+		return !key.empty() && key.size() <= 128
+			&& std::none_of(key.begin(), key.end(), [](unsigned char c) { return c < 32 || c == 127; });
+	}
 
 	struct DbSettings
 	{
@@ -63,6 +75,11 @@ namespace ShopUi
 	struct CrossTradeSettings
 	{
 		bool enabled = false;
+		DirectorySource directory_source = DirectorySource::ExternalPlugins;
+		std::string directory_table = "shopasa.arkshopui_players";
+		std::string server_key;                       // BuiltIn: explicit config or -ServerKey=; unique per map
+		int heartbeat_seconds = 30;
+		int online_timeout_seconds = 120;
 		bool include_offline = false;
 		int offline_days = kDefaultOfflineDays;
 		int max_entries = kDefaultMaxTradeEntries;          // applies to every trade list, also with enabled false
@@ -149,6 +166,23 @@ namespace ShopUi
 	{
 		CrossTradeSettings cross;
 		cross.enabled = ReadBool(section, "Enabled", false, warnings);
+		const std::string source = ReadString(section, "PlayerDirectorySource", "ExternalPlugins", warnings);
+		if (source == "BuiltIn")
+			cross.directory_source = DirectorySource::BuiltIn;
+		else if (source != "ExternalPlugins")
+			throw std::runtime_error("CrossServerTrade.PlayerDirectorySource must be ExternalPlugins or BuiltIn");
+		const auto built_in = section.find("BuiltIn");
+		if (built_in != section.end())
+		{
+			if (!built_in->is_object())
+				throw std::runtime_error("CrossServerTrade.BuiltIn must be an object");
+			cross.server_key = ReadString(*built_in, "ServerKey", "", warnings);
+			cross.heartbeat_seconds = ReadInt(*built_in, "HeartbeatSeconds", 30, 5, 300, warnings);
+			cross.online_timeout_seconds = ReadInt(*built_in, "OnlineTimeoutSeconds", (std::max)(120, cross.heartbeat_seconds * 3),
+				cross.heartbeat_seconds * 3, 3600, warnings);
+		}
+		if (!cross.server_key.empty() && !IsDirectoryServerKey(cross.server_key))
+			throw std::runtime_error("CrossServerTrade.BuiltIn.ServerKey must be at most 128 bytes without control characters");
 		cross.include_offline = ReadBool(section, "IncludeOffline", false, warnings);
 		cross.offline_days = ReadInt(section, "OfflineDays", kDefaultOfflineDays, 1, kMaxOfflineDays, warnings);
 		cross.max_entries = ReadInt(section, "MaxEntries", kDefaultMaxTradeEntries, 1, kMaxMaxTradeEntries, warnings);
@@ -208,6 +242,7 @@ namespace ShopUi
 				table("PlayersOnline", cross.players_online_table);
 				table("Characters", cross.characters_table);
 				table("ShopPlayers", cross.shop_players_table);
+				table("Directory", cross.directory_table);
 			}
 		}
 		return cross;
@@ -571,6 +606,9 @@ namespace ShopUi
 
 	inline std::string OnlinePlayersSql(const CrossTradeSettings& cross)
 	{
+		if (cross.directory_source == DirectorySource::BuiltIn)
+			return "SELECT eos_id, name, tribe_name, player_id FROM " + QuoteTable(cross.directory_table)
+				+ " WHERE online = 1 AND last_seen >= UNIX_TIMESTAMP() - " + std::to_string(cross.online_timeout_seconds);
 		return "SELECT player_key, name, tribe_name, player_id FROM " + QuoteTable(cross.players_online_table);
 	}
 
@@ -578,10 +616,31 @@ namespace ShopUi
 	// are on their way to another map and show up there.
 	inline std::string OfflinePlayersSql(const CrossTradeSettings& cross, int limit)
 	{
+		if (cross.directory_source == DirectorySource::BuiltIn)
+			return "SELECT eos_id, name, tribe_name, player_id FROM " + QuoteTable(cross.directory_table)
+				+ " WHERE name <> '' AND (online = 0 OR last_seen < UNIX_TIMESTAMP() - "
+				+ std::to_string(cross.online_timeout_seconds) + ") AND last_seen >= UNIX_TIMESTAMP() - "
+				+ std::to_string(static_cast<long long>(cross.offline_days) * 86400)
+				+ " ORDER BY last_seen DESC LIMIT " + std::to_string(limit < 1 ? 1 : limit);
 		return "SELECT eos_id, name, tribe_name, player_id FROM " + QuoteTable(cross.characters_table)
 			+ " WHERE name <> '' AND in_transit = 0 AND last_seen >= UNIX_TIMESTAMP() - "
 			+ std::to_string(static_cast<long long>(cross.offline_days) * 86400)
 			+ " ORDER BY last_seen DESC LIMIT " + std::to_string(limit < 1 ? 1 : limit);
+	}
+
+	// Compare snapshots in a stable order so controller-list ordering does not cause database writes.
+	inline void SortDirectoryPlayers(std::vector<TradePlayer>& players)
+	{
+		std::sort(players.begin(), players.end(), [](const TradePlayer& a, const TradePlayer& b) { return a.id < b.id; });
+	}
+
+	inline bool SameDirectoryPlayers(const std::vector<TradePlayer>& a, const std::vector<TradePlayer>& b)
+	{
+		if (a.size() != b.size()) return false;
+		for (std::size_t i = 0; i < a.size(); ++i)
+			if (a[i].id != b[i].id || a[i].name != b[i].name || a[i].tribe != b[i].tribe || a[i].player_id != b[i].player_id)
+				return false;
+		return true;
 	}
 
 	// Which of these ids have an ArkShop row (only they can receive points). The ids are checked with

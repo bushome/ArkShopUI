@@ -426,7 +426,64 @@ static void CheckFile(const std::string& path, bool shipped)
 		CHECK(cross.players_online_table == "servercomms.players_online" && cross.characters_table == "playerlogin.characters"
 			&& cross.shop_players_table == "shopasa.arkshopplayers");
 		CHECK(cross.trade_failed_message == CrossTradeSettings().trade_failed_message);
+		CHECK(cross.directory_source == DirectorySource::ExternalPlugins);
+		CHECK(cross.directory_table == "shopasa.arkshopui_players" && cross.server_key.empty());
+		CHECK(cross.heartbeat_seconds == 30 && cross.online_timeout_seconds == 120);
 	}
+}
+
+static void TestDirectorySources()
+{
+	// Missing source is backward compatible, including old live configs with no BuiltIn section.
+	CHECK(ParseSettings(Json(R"({"Plugin":{"CrossServerTrade":{"Enabled":true}}})")).cross.directory_source
+		== DirectorySource::ExternalPlugins);
+	const Settings builtin = ParseSettings(Json(R"({"Plugin":{"CrossServerTrade":{
+		"Enabled":true,"PlayerDirectorySource":"BuiltIn","IncludeOffline":true,
+		"BuiltIn":{"ServerKey":"Island","HeartbeatSeconds":10,"OnlineTimeoutSeconds":45},
+		"Tables":{"Directory":"directory.players"}}}})"));
+	CHECK(builtin.warnings.empty());
+	CHECK(builtin.cross.directory_source == DirectorySource::BuiltIn);
+	CHECK(builtin.cross.server_key == "Island" && builtin.cross.heartbeat_seconds == 10 && builtin.cross.online_timeout_seconds == 45);
+	CHECK(builtin.ui_config.dump().find("ServerKey") == std::string::npos);
+	CHECK(OnlinePlayersSql(builtin.cross) == "SELECT eos_id, name, tribe_name, player_id FROM `directory`.`players`"
+		" WHERE online = 1 AND last_seen >= UNIX_TIMESTAMP() - 45");
+	CHECK(OfflinePlayersSql(builtin.cross, 12) == "SELECT eos_id, name, tribe_name, player_id FROM `directory`.`players`"
+		" WHERE name <> '' AND (online = 0 OR last_seen < UNIX_TIMESTAMP() - 45) AND last_seen >= UNIX_TIMESTAMP() - 1209600"
+		" ORDER BY last_seen DESC LIMIT 12");
+	CHECK(OfflinePlayersSql(builtin.cross, 0).find("LIMIT 1") != std::string::npos);
+	CHECK(OnlinePlayersSql(builtin.cross).find("servercomms") == std::string::npos);
+	CHECK(OfflinePlayersSql(builtin.cross, 12).find("playerlogin") == std::string::npos);
+	const auto clamped = ParseSettings(Json(R"({"Plugin":{"CrossServerTrade":{
+		"BuiltIn":{"HeartbeatSeconds":100,"OnlineTimeoutSeconds":20}}}})"));
+	CHECK(clamped.cross.online_timeout_seconds == 300 && clamped.warnings.size() == 1);
+	const auto slow_heartbeat = ParseSettings(Json(R"({"Plugin":{"CrossServerTrade":{"BuiltIn":{"HeartbeatSeconds":300}}}})"));
+	CHECK(slow_heartbeat.cross.online_timeout_seconds == 900 && slow_heartbeat.warnings.empty());
+	CHECK(IsDirectoryServerKey("Island") && !IsDirectoryServerKey("") && !IsDirectoryServerKey(std::string(129, 'x')));
+	CHECK(!IsDirectoryServerKey(std::string("bad") + char(1)));
+	bool threw = false;
+	try { ParseSettings(Json(R"({"Plugin":{"CrossServerTrade":{"PlayerDirectorySource":"Auto"}}})")); }
+	catch (const std::runtime_error&) { threw = true; }
+	CHECK(threw);
+	threw = false;
+	try { ParseSettings(Json(R"({"Plugin":{"CrossServerTrade":{"BuiltIn":{"ServerKey":"bad\nkey"}}}})")); }
+	catch (const std::runtime_error&) { threw = true; }
+	CHECK(threw);
+	const auto bad_table = ParseSettings(Json(R"({"Plugin":{"CrossServerTrade":{"Tables":{"Directory":"x; DROP TABLE t"}}}})"));
+	CHECK(bad_table.cross.directory_table == "shopasa.arkshopui_players" && bad_table.warnings.size() == 1);
+	std::vector<TradePlayer> before = { P("Bob", std::string(32, 'b')), P("Alice", std::string(32, 'a')) };
+	std::vector<TradePlayer> after = { before[1], before[0] };
+	SortDirectoryPlayers(before);
+	SortDirectoryPlayers(after);
+	CHECK(SameDirectoryPlayers(before, after));
+	after[0].name = "Renamed";
+	CHECK(!SameDirectoryPlayers(before, after));
+	after = before; after[0].tribe = "New tribe";
+	CHECK(!SameDirectoryPlayers(before, after));
+	after = before; after[0].player_id = "456";
+	CHECK(!SameDirectoryPlayers(before, after));
+	after = before; after.pop_back();
+	CHECK(!SameDirectoryPlayers(before, after));
+	CHECK(SameDirectoryPlayers({}, {}));
 }
 
 int main(int argc, char** argv)
@@ -438,6 +495,7 @@ int main(int argc, char** argv)
 	TestLimiter();
 	TestSpecs();
 	TestCrossTrade();
+	TestDirectorySources();
 	if (argc > 1)
 		CheckFile(argv[1], argc > 2 && std::string(argv[2]) == "--shipped");
 

@@ -83,6 +83,61 @@ namespace ShopDb
 				mysql_close(conn_);
 				conn_ = nullptr;
 			}
+			in_transaction_ = false;
+		}
+
+		bool BeginTransaction()
+		{
+			if (in_transaction_ || Exec("START TRANSACTION") < 0) return false;
+			in_transaction_ = true;
+			return true;
+		}
+
+		bool CommitTransaction()
+		{
+			if (!in_transaction_) return false;
+			const bool ok = Exec("COMMIT") >= 0;
+			if (ok) in_transaction_ = false;
+			return ok;
+		}
+
+		void RollbackTransaction()
+		{
+			if (in_transaction_) (void)Exec("ROLLBACK");
+			in_transaction_ = false;
+		}
+
+		// Bound UTF-8 strings, including quotes/backslashes, are independent of the server's sql_mode.
+		// Never replay an individual write after connection loss: its caller retries the whole snapshot.
+		bool ExecParams(const std::string& sql, const std::vector<std::string>& values)
+		{
+			if (!conn_ && !Connect()) return false;
+			MYSQL_STMT* statement = mysql_stmt_init(conn_);
+			if (!statement) { last_error_ = mysql_error(conn_); return false; }
+			bool ok = mysql_stmt_prepare(statement, sql.c_str(), static_cast<unsigned long>(sql.size())) == 0;
+			std::vector<MYSQL_BIND> bindings(values.size());
+			std::vector<unsigned long> lengths(values.size());
+			if (ok && mysql_stmt_param_count(statement) != values.size())
+			{
+				last_error_ = "prepared statement parameter count mismatch";
+				mysql_stmt_close(statement);
+				return false;
+			}
+			for (std::size_t i = 0; i < values.size(); ++i)
+			{
+				lengths[i] = static_cast<unsigned long>(values[i].size());
+				bindings[i].buffer_type = MYSQL_TYPE_STRING;
+				bindings[i].buffer = const_cast<char*>(values[i].data());
+				bindings[i].buffer_length = lengths[i];
+				bindings[i].length = &lengths[i];
+			}
+			if (ok && !bindings.empty()) ok = mysql_stmt_bind_param(statement, bindings.data()) == 0;
+			if (ok) ok = mysql_stmt_execute(statement) == 0;
+			const unsigned int error = ok ? 0 : mysql_stmt_errno(statement);
+			if (!ok) last_error_ = mysql_stmt_error(statement);
+			mysql_stmt_close(statement);
+			if (error == 2006 || error == 2013 || error == 4031) Close();
+			return ok;
 		}
 
 		std::string Esc(const std::string& in)
@@ -159,7 +214,9 @@ namespace ShopDb
 				// 2006 = server gone away, 2013 = lost connection, 4031 = idle timeout disconnect
 				if (err == 2006 || err == 2013 || err == 4031)
 				{
+					const bool interrupted_transaction = in_transaction_;
 					Close();
+					if (interrupted_transaction) return false;
 					continue;
 				}
 				return false;
@@ -170,6 +227,7 @@ namespace ShopDb
 		DbConfig cfg_;
 		MYSQL* conn_ = nullptr;
 		std::string last_error_;
+		bool in_transaction_ = false;
 	};
 
 	// Single background thread that owns the connection and runs jobs in order.

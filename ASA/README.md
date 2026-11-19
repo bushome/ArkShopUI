@@ -33,13 +33,22 @@ Connects ArkShop to the in-game shop window of the MX-E Ark Shop UI mod (`/FC_Ar
   works through chat only.
 - **Cross-map and offline trade** (`Plugin.CrossServerTrade`, off by default). ArkShop's `/trade`
   only finds a receiver on the same map. With this on, the trade tab also lists players online on the
-  cluster's other maps (ServerComms' `players_online`) and, with `IncludeOffline`, characters seen
-  within `OfflineDays` (PlayerLogin's `characters`, which keeps each character's name and tribe), in
+  cluster's other maps and, with `IncludeOffline`, characters seen within `OfflineDays`, in
   that order after the players on this map. Offline players' names carry `OfflineMarker` (`* ` by
   default) in front. Only players with an ArkShop row are listed. The list is
-  read on a worker thread through a read-only MariaDB user and reused for `RefreshSeconds`; when it is
+  read on a worker thread and reused for `RefreshSeconds`; when it is
   older, opening the trade tab shows the cached list at once and the fresh one a moment later. Every
   trade list is capped at `MaxEntries` players and `MaxTradeListChars` characters.
+
+  `PlayerDirectorySource: "ExternalPlugins"` preserves the existing read-only ServerComms/PlayerLogin
+  integration. `"BuiltIn"` uses ArkShopUI's own shared player directory; neither external plugin is
+  required. Only BuiltIn publishes tracking writes. All database work runs on the existing worker;
+  game objects are read on the game thread. Login/logout and name/tribe changes are observed once per
+  second, with writes coalesced to at most one snapshot per five seconds. Unchanged players are renewed
+  every `BuiltIn.HeartbeatSeconds`. A transaction publishes each snapshot; values use prepared statements.
+  Clean unload marks the session offline, and expired heartbeats classify crashed-server players as
+  offline after `BuiltIn.OnlineTimeoutSeconds`. A later map claim is protected from the old session's
+  logout. On respawn, known connected players keep their last metadata until their character returns.
 
   A trade to a player on this map still goes through `/trade`. A trade to anyone else is done by the
   plugin through ArkShop's exported functions (`IsPlayerExists`, `GetPoints`, `SpendPoints`,
@@ -75,7 +84,7 @@ the plugin. Permissions and ArkShop are looked up at runtime.
 
 The result is `out\ArkShopUI\`, containing `ArkShopUI.dll`, its `.pdb`, `PluginInfo.json`,
 `config.json`, `config.commented.json`, `THIRD-PARTY-NOTICES.md`, `LICENSE-LGPL-2.1.txt` and
-`arkshopui-user.sql`.
+`arkshopui-user.sql` and `arkshopui-builtin.sql`.
 
 After building, check the exports. ArkShop does not check that they exist:
 
@@ -96,21 +105,44 @@ must list `CanUseMod`, `EnsureBuff`, `PlayerKits`, `Reload`, `RequestUI`, `Updat
 4. Start the server. The API log shows `Shop UI mod found` and `Shop data given to the mod (N
    characters)` a few seconds after the map has loaded.
 
-Needs the ArkShop and Permissions plugins and the shop UI mod on the server. `PluginInfo.json` also lists
-PlayerLogin and ServerComms, which provide the cross-map trade list (offline players and players online
-on other maps). AsaApi does not block loading over a missing dependency; it logs
-`'ArkShopUI' is missing a required plugin dependency: '<name>'`. On a server that runs without them
-and with cross-map trade off, remove them from `PluginInfo.json` to silence that line.
+Needs the ArkShop and Permissions plugins and the shop UI mod on the server. PlayerLogin and
+ServerComms are optional directory providers, so they are not unconditional PluginInfo dependencies.
 
 **Cross-map trade (optional).** Before setting `Plugin.CrossServerTrade.Enabled` to `true`:
 
 1. Every map's ArkShop `config.json` has `Mysql.UseMysql: true` and points at the same database.
-2. ServerComms runs on every map (for `players_online`); for offline players, PlayerLogin 1.2 or later
-   runs on every map (it fills in `characters.name` / `tribe_name`).
-3. Create the read-only user once: `arkshopui-user.sql` (change the password; adjust database and table
-   names if yours differ) and put the password in `Plugin.CrossServerTrade.Mysql`.
-4. `ArkShopUI.Reload`, then `ArkShopUI.Status` shows `cross-map trade: N players cached` after the trade
-   tab has been opened once.
+2. Select one source on all maps:
+   - **ExternalPlugins (default, existing installations):** ServerComms supplies `players_online`;
+     with offline trading, PlayerLogin 1.2+ supplies `characters`. Run `arkshopui-user.sql` for SELECT
+     grants. No new tracking writes or heartbeat work runs in this mode.
+   - **BuiltIn:** run `arkshopui-builtin.sql` once as a database admin. Set `PlayerDirectorySource`
+     to `"BuiltIn"`, and point every map at the same `Tables.Directory` and ArkShop player table.
+     Give every map a **unique stable** `BuiltIn.ServerKey`, or provide `-ServerKey=` on its launch
+     line. Map name alone is not used as tracking identity. Duplicate keys can overwrite presence.
+     Use the same `OnlineTimeoutSeconds` on every map. The plugin needs SELECT/INSERT/UPDATE on its
+     directory and SELECT on ArkShop's player table; CREATE, DELETE and point-write grants are not needed.
+3. Adjust the selected SQL script's password, host and database/table names, then set `Mysql` to match.
+4. Reload each map. `ArkShopUI.Status` reports the selected source, cache state and errors. BuiltIn
+   additionally reports the server key, last successful snapshot and online-player count. Open the
+   trade tab to refresh the recipient cache.
+
+BuiltIn starts learning characters when enabled; it does not import the external directory. Only
+characters it has observed can be offered offline. History is retained; `OfflineDays` limits display,
+not retention. Source changes/reloads drain the old worker, mark its own BuiltIn session offline and
+clear recipient caches before starting the selected source. Existing configs without a source key
+continue using ExternalPlugins. An invalid source name rejects the config/reload.
+
+**Other external plugins:** `PlayersOnline` and `Characters` can name read-only SQL views matching this
+contract, instead of the two known plugins' actual tables. No custom SQL is executed from config.
+
+| View | Required columns/behavior |
+|---|---|
+| `PlayersOnline` | `player_key` (32-hex EOS ID), `name`, `tribe_name`, `player_id`; only currently online players. The provider/view must expire stale presence. |
+| `Characters` | `eos_id` (32-hex EOS ID), `name`, `tribe_name`, `player_id`, `in_transit` (0/1), `last_seen` (Unix seconds). Needed only with `IncludeOffline`. |
+
+Steam IDs, multiple-character identity and transfer/presence semantics must be adapted by the view
+owner; column aliases alone do not resolve those differences. The plugin reads the views with SELECT
+permissions and still requires an ArkShop row for each recipient.
 
 ## config.json
 
@@ -135,6 +167,10 @@ file).
 | `Plugin.RequireHasMod` | `true` | Only open the window for a player whose client has reported the mod. Set `false` if the window never opens although the mod is installed. |
 | `Plugin.LogActions` | `false` | Write every shop action (the command issued for the player) to the plugin log. |
 | `Plugin.CrossServerTrade.Enabled` | `false` | List players on other maps (and offline) in the trade tab and let the plugin carry out trades to them. See "How it works". |
+| `Plugin.CrossServerTrade.PlayerDirectorySource` | `"ExternalPlugins"` | Existing read-only external directory, or `"BuiltIn"` to maintain ArkShopUI's own shared directory. |
+| `Plugin.CrossServerTrade.BuiltIn.ServerKey` | `""` | Unique stable identity for this map; empty reads `-ServerKey=`. Required in BuiltIn mode. |
+| `Plugin.CrossServerTrade.BuiltIn.HeartbeatSeconds` | `30` | Renew unchanged presence every 5–300 seconds. |
+| `Plugin.CrossServerTrade.BuiltIn.OnlineTimeoutSeconds` | `120` | Expire stale online presence after at least three heartbeat intervals, up to 3600 seconds. |
 | `Plugin.CrossServerTrade.IncludeOffline` | `false` | Also list offline players, most recently seen first. |
 | `Plugin.CrossServerTrade.OfflineDays` | `14` | Offline players are listed if seen within this many days, 1 to 365. |
 | `Plugin.CrossServerTrade.MaxEntries` | `100` | Most players in a trade list, 1 to 500. Applies to every trade list, also with `Enabled` false. |
@@ -143,8 +179,8 @@ file).
 | `Plugin.CrossServerTrade.PostToArkShopDiscord` | `true` | Post each cross-map trade to ArkShop's Discord webhook (ArkShop's `General.Discord`). |
 | `Plugin.CrossServerTrade.OfflineMarker` | `"* "` | Put in front of offline players' names in the trade list. Display only; `""` for none. At most 32 characters. |
 | `Plugin.CrossServerTrade.TradeFailedMessage` | red text | Shown when a trade could not be carried out; no points moved. |
-| `Plugin.CrossServerTrade.Mysql` | `127.0.0.1:3306`, user `arkshopui` | Read-only connection: `Host`, `Port`, `User`, `Password`, `Ssl`. Changes restart the connection on reload. |
-| `Plugin.CrossServerTrade.Tables` | see config | `PlayersOnline`, `Characters`, `ShopPlayers` as `database.table`. |
+| `Plugin.CrossServerTrade.Mysql` | `127.0.0.1:3306`, user `arkshopui` | Connection: `Host`, `Port`, `User`, `Password`, `Ssl`. BuiltIn needs directory write grants; ExternalPlugins needs reads only. |
+| `Plugin.CrossServerTrade.Tables` | see config | `PlayersOnline`, `Characters`, `ShopPlayers`, `Directory` as `database.table`; Directory is used only by BuiltIn. |
 | `Plugin.HideEmptyKits` | `true` | The stash view lists only kits the player holds at least one of. `false` lists every kit in ArkShop's config, including those at 0. Takes effect the next time the player's kits are sent (opening the shop, buying or redeeming a kit). |
 
 A wrong value keeps its default (or the nearest allowed value) and logs a warning. A file that can't be
@@ -176,6 +212,8 @@ RCON and admin console (in game the player must be an admin).
 | `Cross-map trade list not refreshed: ...` | The database read failed; the previous list stays in use. "Access denied for user 'arkshopui'@'127.0.0.1'": the user was created for another host (MariaDB sees a TCP connection to 127.0.0.1 as '127.0.0.1', not 'localhost') or the password differs. "command denied": a grant is missing (`arkshopui-user.sql`). "doesn't exist": a name in `Tables`. The next success is logged. |
 | Cross-map trade answers "Player doesn't exist" | The receiver has no ArkShop row, or the list was refreshed without them. |
 | `Cross-map trade refused: ArkShop.dll has no export ...` | The ArkShop build does not export the point functions; trades to other maps answer with `TradeFailedMessage`. Same-map trade is unaffected. |
+| `BuiltIn directory inactive: set a unique ...` | Supply a valid `BuiltIn.ServerKey` or `-ServerKey=` and reload. Local same-map trading still works. |
+| `BuiltIn directory not updated: ...` | Check directory provisioning and INSERT/UPDATE grants from `arkshopui-builtin.sql`; Status shows the last error. Writes retry, and old presence expires. |
 | Permission-restricted entries are missing for everyone | The Permissions plugin is not loaded; the log says so once. |
 
 ## Tests
@@ -191,7 +229,20 @@ logic_tests.exe configs\config.json --shipped
 logic_tests.exe configs\config.commented.json --shipped
 ```
 
-The engine side (`src\Main.cpp`) can only be checked on a server.
+`tests\directory_db_tests.cpp` exercises prepared writes under multiple SQL modes, player transfer
+ownership, logout/restart, expired heartbeats, multi-batch rollback and limited runtime grants against
+an **isolated** MariaDB test instance provisioned with `sql/arkshopui-builtin.sql`. It accepts
+`<host> <port> <test-user> <test-password>` and also expects a dummy `shopasa.arkshopplayers` table with
+at least one EOS row. Its runtime user must have only the script's grants. Do not use a cluster database.
+The fixture must start with an empty directory; the tests intentionally modify its rows and session.
+Build it with the same include paths plus libmariadb's include/library paths, `/MD`, and static
+`mariadbclient.lib`, `zs.lib`, `ws2_32.lib`, `secur32.lib`, `crypt32.lib`, `shlwapi.lib`, `bcrypt.lib`,
+`advapi32.lib` (plus the usual compiler defaults).
+
+The engine side (`src\Main.cpp`) can only be checked on a server. Before rollout test old configs in
+ExternalPlugins mode, then BuiltIn on two maps without ServerComms/PlayerLogin: login/logout, rename,
+respawn, cross-map/offline trade, insufficient funds, mode reload, database interruption/recovery and
+server termination followed by presence expiry. Confirm unrelated servers survive one map unloading.
 
 ## Files
 
@@ -202,7 +253,9 @@ The engine side (`src\Main.cpp`) can only be checked on a server.
 | `src\PermissionsApi.h` | Runtime lookup of the Permissions plugin's group list. |
 | `src\ArkShopApi.h` | Runtime lookup of ArkShop's point functions (cross-map trade). |
 | `src\Database.h` | MariaDB connection and worker thread (cross-map trade). |
+| `src\PlayerDirectory.h` | BuiltIn directory snapshots, prepared writes and session-scoped logout. |
 | `sql\arkshopui-user.sql` | Creates the read-only database user for cross-map trade. |
+| `sql\arkshopui-builtin.sql` | Provisions the BuiltIn directory and its database grants. |
 | `configs\config.json` | Shipped settings. |
 | `configs\config.commented.json` | Same values with an explanation per setting. |
 | `configs\PluginInfo.json` | Plugin description for AsaApi. |

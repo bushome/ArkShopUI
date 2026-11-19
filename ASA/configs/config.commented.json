@@ -53,14 +53,19 @@
 
     // Trade with players on the cluster's other maps, and optionally with players who are offline.
     // Off: the trade tab lists only players on this map, and trades go through ArkShop's /trade.
-    // On: the list continues with players online elsewhere (from ServerComms' players_online) and,
-    // with IncludeOffline, characters seen recently (from PlayerLogin's characters). Only players
+    // On: the list continues with players online elsewhere and, with IncludeOffline, recently seen
+    // offline characters, from the selected PlayerDirectorySource. Only players
     // with an ArkShop row are listed. A trade to someone not on this map is done by this plugin
     // through ArkShop's point functions, with /trade's checks and messages; the receiver sees the
     // new balance the next time they open the shop. Needs every map on the same ArkShop MySQL
-    // database, and the read-only user from sqlrkshopui-user.sql.
+    // database, and the database grants from the SQL script for the selected source.
     "CrossServerTrade": {
       "Enabled": false,
+
+      // ExternalPlugins: existing read-only ServerComms/PlayerLogin integration; no tracking writes.
+      // BuiltIn: ArkShopUI tracks players itself; neither external plugin is required. Provision
+      // Tables.Directory with sql/arkshopui-builtin.sql first. Switching sources takes effect on reload.
+      "PlayerDirectorySource": "ExternalPlugins",
 
       // true: also list players who are offline, most recently seen first.
       "IncludeOffline": false,
@@ -95,7 +100,19 @@
       // database error). No points have moved when this is shown.
       "TradeFailedMessage": "<RichColor Color=\"1, 0, 0, 1\">The trade could not be completed. No points were moved.</>",
 
-      // MariaDB connection. Read-only: SELECT on the three tables below is all it needs.
+      // BuiltIn only. Every map needs a UNIQUE stable key: use ServerKey here, or leave empty to
+      // read -ServerKey= from the launch line. No automatic map-name fallback for tracking identity.
+      "BuiltIn": {
+        "ServerKey": "",
+        // Player changes are observed once per second; unchanged snapshots are renewed this often (5-300s).
+        "HeartbeatSeconds": 30,
+        // A crashed/disconnected server's players become offline after this age. At least three
+        // heartbeats, at most 3600 seconds. Use the same timeout on all maps.
+        "OnlineTimeoutSeconds": 120
+      },
+
+      // MariaDB connection. ExternalPlugins needs SELECT only. BuiltIn also needs INSERT/UPDATE
+      // on its directory table; ArkShop point balances still use ArkShop's exported functions.
       "Mysql": {
         "Host": "127.0.0.1",
         "Port": 3306,
@@ -112,7 +129,9 @@
         // PlayerLogin's characters, with name, tribe and when last seen.
         "Characters": "playerlogin.characters",
         // ArkShop's players table (MysqlPlayersTable in ArkShop's config, default ArkShopPlayers).
-        "ShopPlayers": "shopasa.arkshopplayers"
+        "ShopPlayers": "shopasa.arkshopplayers",
+        // BuiltIn only: this plugin's own shared table, provisioned by an admin using the SQL script.
+        "Directory": "shopasa.arkshopui_players"
       }
     }
   }

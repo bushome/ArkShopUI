@@ -1,4 +1,5 @@
 -- Read-only MariaDB user for ArkShopUI's cross-map trade (Plugin.CrossServerTrade).
+-- PlayerDirectorySource = ExternalPlugins. For BuiltIn use arkshopui-builtin.sql instead.
 -- Run once on the cluster's MariaDB server as an admin. Change the password, and the database and
 -- table names if your cluster uses others (they must match Plugin.CrossServerTrade.Tables).
 --

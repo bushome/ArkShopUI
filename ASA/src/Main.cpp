@@ -38,6 +38,7 @@
 #include <fstream>
 #include <memory>
 #include <optional>
+#include <random>
 #include <shellapi.h>
 #include <string>
 #include <unordered_map>
@@ -47,6 +48,7 @@
 #include "ArkShopApi.h"
 #include "Database.h"
 #include "PermissionsApi.h"
+#include "PlayerDirectory.h"
 #include "ShopUiLogic.h"
 
 #ifndef PROJECT_NAME
@@ -585,12 +587,53 @@ namespace
 	CrossCache g_cross;
 
 	std::unique_ptr<ShopDb::DbWorker> g_worker;
-	ShopUi::DbSettings g_worker_db;                 // connection the worker was started with
+	ShopUi::CrossTradeSettings g_worker_cross;       // settings owned by the running worker
 	ShopDb::GameQueue g_from_worker;                // results back to the game thread, drained by the timer
 	bool g_refresh_in_flight = false;
 	std::vector<std::string> g_waiting_for_list;    // EOS ids that opened the trade tab during a refresh
 	std::string g_last_db_error;
 	bool g_warned_arkshop_exports = false;
+	std::string g_directory_server;
+	std::string g_directory_session;
+	std::string g_directory_error;
+	std::vector<ShopUi::TradePlayer> g_observed_directory;
+	std::vector<ShopUi::TradePlayer> g_published_directory;
+	bool g_publish_in_flight = false;
+	long long g_directory_published_at = -1;
+	long long g_next_directory_attempt = 0;
+
+	std::string LaunchServerKey()
+	{
+		std::string key;
+		int argc = 0;
+		if (LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc))
+		{
+			const std::wstring prefix = L"-serverkey=";
+			for (int i = 0; i < argc && key.empty(); ++i)
+			{
+				std::wstring arg = argv[i], lower = arg;
+				for (wchar_t& c : lower) c = static_cast<wchar_t>(std::towlower(c));
+				if (lower.rfind(prefix, 0) == 0 && arg.size() > prefix.size())
+					key = FString(arg.substr(prefix.size()).c_str()).ToStringUTF8();
+			}
+			LocalFree(argv);
+		}
+		return key;
+	}
+
+	std::string NewDirectorySession()
+	{
+		std::random_device random;
+		const char* hex = "0123456789abcdef";
+		std::string session;
+		for (int i = 0; i < 16; ++i)
+		{
+			const unsigned int value = random() & 255;
+			session += hex[value >> 4];
+			session += hex[value & 15];
+		}
+		return session;
+	}
 
 	void SendTradePlayers(AShooterPlayerController* controller, UObject* buff, const Binding& binding, bool may_refresh);
 
@@ -598,33 +641,56 @@ namespace
 	{
 		if (g_worker)
 		{
+			if (!g_directory_session.empty())
+			{
+				const auto cross = g_worker_cross;
+				const std::string server = g_directory_server, session = g_directory_session;
+				g_worker->Post([cross, server, session](ShopDb::Db& db)
+				{
+					if (!ShopUi::ReleaseDirectory(db, cross, server, session))
+						Log::GetLog()->warn("BuiltIn directory could not mark this session offline: {}", db.LastError());
+				});
+			}
 			g_worker->Stop();   // waits for a running query (at most the 5 s timeouts)
 			g_worker.reset();
 		}
 		g_from_worker.Clear();
 		g_refresh_in_flight = false;
 		g_waiting_for_list.clear();
+		g_directory_server.clear();
+		g_directory_session.clear();
+		g_directory_error.clear();
+		g_observed_directory.clear();
+		g_published_directory.clear();
+		g_publish_in_flight = false;
+		g_directory_published_at = -1;
+		g_next_directory_attempt = 0;
 	}
 
 	// Starts, restarts or stops the worker to match the settings. Game thread.
 	void ApplyCrossSettings()
 	{
 		const ShopUi::CrossTradeSettings& cross = g_state.settings.cross;
-		if (!cross.enabled)
-		{
-			if (g_worker)
-				Log::GetLog()->info("Cross-map trade off");
-			StopWorker();
-			g_cross = CrossCache();
-			return;
-		}
-		if (g_worker && g_worker_db == cross.db)
-		{
-			g_cross.refreshed_at = -1000000;   // tables or limits may have changed: refresh on next use
-			return;
-		}
+		// Drain the old source and discard its results before publishing/querying a different source.
 		StopWorker();
 		g_cross = CrossCache();
+		g_last_db_error.clear();
+		if (!cross.enabled)
+		{
+			Log::GetLog()->info("Cross-map trade off");
+			return;
+		}
+		if (cross.directory_source == ShopUi::DirectorySource::BuiltIn)
+		{
+			g_directory_server = cross.server_key.empty() ? LaunchServerKey() : cross.server_key;
+			if (!ShopUi::IsDirectoryServerKey(g_directory_server))
+			{
+				g_directory_error = "set a unique BuiltIn.ServerKey or -ServerKey= (1 to 128 bytes, no control characters)";
+				Log::GetLog()->error("BuiltIn directory inactive: {}", g_directory_error);
+				return;
+			}
+			g_directory_session = NewDirectorySession();
+		}
 		ShopDb::DbConfig config;
 		config.host = cross.db.host;
 		config.port = static_cast<unsigned int>(cross.db.port);
@@ -634,10 +700,74 @@ namespace
 		// No default database: every table is named with its database.
 		g_worker = std::make_unique<ShopDb::DbWorker>(config);
 		g_worker->Start();
-		g_worker_db = cross.db;
-		g_last_db_error.clear();
-		Log::GetLog()->info("Cross-map trade on: {}@{}:{}, offline players {}", cross.db.user, cross.db.host, cross.db.port,
+		g_worker_cross = cross;
+		Log::GetLog()->info("Cross-map trade on: directory {}, {}@{}:{}, offline players {}",
+			ShopUi::DirectorySourceName(cross.directory_source), cross.db.user, cross.db.host, cross.db.port,
 			cross.include_offline ? "within " + std::to_string(cross.offline_days) + " days" : std::string("off"));
+	}
+
+	// Observe once per second on the game thread; only changes and heartbeats create database jobs.
+	void TrackDirectory()
+	{
+		const auto& cross = g_state.settings.cross;
+		if (!g_worker || cross.directory_source != ShopUi::DirectorySource::BuiltIn
+			|| AsaApi::GetApiUtils().GetWorld() == nullptr)
+			return;
+		std::vector<ShopUi::TradePlayer> players;
+		std::unordered_set<std::string> seen;
+		ForEachPlayer([&](AShooterPlayerController* controller)
+		{
+			const std::string id = ShopUi::Lower(AsaApi::GetApiUtils().GetEOSIDFromController(controller).ToStringUTF8());
+			if (!ShopUi::IsEosId(id) || !seen.insert(id).second) return true;
+			if (controller->GetPlayerCharacter() == nullptr)
+			{
+				// Keep a known player's metadata during respawn; never invent a character for a new login.
+				for (const auto& previous : g_observed_directory)
+					if (previous.id == id) { players.push_back(previous); break; }
+				return true;
+			}
+			ShopUi::TradePlayer player;
+			player.id = id;
+			player.name = AsaApi::GetApiUtils().GetCharacterName(controller).ToStringUTF8();
+			if (player.name.empty()) return true;
+			if (auto* state = StateOf(controller); state != nullptr && state->IsInTribe())
+				player.tribe = state->MyTribeDataField().TribeNameField().ToStringUTF8();
+			player.player_id = std::to_string(controller->GetLinkedPlayerID());
+			players.push_back(std::move(player));
+			return true;
+		});
+		ShopUi::SortDirectoryPlayers(players);
+		g_observed_directory = players;
+		if (g_publish_in_flight || g_clock < g_next_directory_attempt) return;
+		if (g_directory_published_at >= 0 && g_clock - g_directory_published_at < cross.heartbeat_seconds
+			&& ShopUi::SameDirectoryPlayers(players, g_published_directory)) return;
+		g_publish_in_flight = true;
+		g_next_directory_attempt = g_clock + 5;
+		const std::string server = g_directory_server, session = g_directory_session;
+		const bool first = g_directory_published_at < 0;
+		g_worker->Post([cross, server, session, players = std::move(players), first](ShopDb::Db& db) mutable
+		{
+			std::string error;
+			try { error = ShopUi::PublishDirectory(db, cross, server, session, players, first); }
+			catch (const std::exception& exception) { db.RollbackTransaction(); error = exception.what(); }
+			catch (...) { db.RollbackTransaction(); error = "unknown directory write error"; }
+			g_from_worker.Post([players = std::move(players), error]() mutable
+			{
+				g_publish_in_flight = false;
+				if (error.empty())
+				{
+					if (!g_directory_error.empty()) Log::GetLog()->info("BuiltIn directory writes recovered");
+					g_directory_error.clear();
+					g_published_directory = std::move(players);
+					g_directory_published_at = g_clock;
+				}
+				else
+				{
+					if (error != g_directory_error) Log::GetLog()->error("BuiltIn directory not updated: {}", error);
+					g_directory_error = error;
+				}
+			});
+		});
 	}
 
 	std::vector<ShopUi::TradePlayer> RowsToPlayers(const std::vector<ShopDb::DbRow>& rows)
@@ -760,21 +890,7 @@ namespace
 		static std::string name;
 		if (!name.empty())
 			return name;
-		int argc = 0;
-		if (LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc))
-		{
-			const std::wstring prefix = L"-serverkey=";
-			for (int i = 0; i < argc && name.empty(); ++i)
-			{
-				std::wstring arg = argv[i];
-				std::wstring lower = arg;
-				for (wchar_t& c : lower)
-					c = static_cast<wchar_t>(std::towlower(c));
-				if (lower.rfind(prefix, 0) == 0 && arg.size() > prefix.size())
-					name = FString(arg.substr(prefix.size()).c_str()).ToStringUTF8();
-			}
-			LocalFree(argv);
-		}
+		name = LaunchServerKey();
 		if (name.empty())
 		{
 			if (AShooterGameMode* mode = AsaApi::GetApiUtils().GetShooterGameMode())
@@ -1159,6 +1275,7 @@ namespace
 				g_game_thread.store(GetCurrentThreadId());
 			++g_clock;
 			g_from_worker.Drain();
+			TrackDirectory();
 
 			const Binding* binding = g_binding.load(std::memory_order_acquire);
 			if (binding == nullptr)
@@ -1267,6 +1384,13 @@ namespace
 				: std::to_string(g_cross.players.size()) + " players cached"
 					+ (g_cross.refreshed_at < 0 ? std::string(", not refreshed yet") : ", refreshed " + std::to_string(g_clock - g_cross.refreshed_at) + " s ago")
 					+ (g_last_db_error.empty() ? std::string() : ", last error: " + g_last_db_error))
+			+ ", directory " + ShopUi::DirectorySourceName(g_state.settings.cross.directory_source)
+			+ (g_state.settings.cross.enabled && g_state.settings.cross.directory_source == ShopUi::DirectorySource::BuiltIn
+				? "\nBuiltIn tracking: server " + g_directory_server
+					+ (g_directory_published_at < 0 ? ", not published yet" : ", last published " + std::to_string(g_clock - g_directory_published_at) + " s ago")
+					+ ", " + std::to_string(g_published_directory.size()) + " online players"
+					+ (g_directory_error.empty() ? std::string() : ", last error: " + g_directory_error)
+				: std::string())
 			+ "\ncommands: " + commands.shop + " " + commands.points + " " + commands.kit + " " + commands.buy_kit + " "
 			+ commands.buy + " " + commands.sell + " " + commands.trade;
 	}
