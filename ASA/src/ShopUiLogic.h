@@ -761,6 +761,9 @@ namespace ShopUi
 		std::string cant_give_points = "<RichColor Color=\"1, 0, 0, 1\">You can't give points to yourself</>";
 		std::string no_player = "<RichColor Color=\"1, 0, 0, 1\">Player doesn't exist</>";
 		std::string refund_error = "Points refunded due to an error";
+		// A trade whose points couldn't be added to the receiver: the reason and the refund in one line.
+		std::string trade_refunded = "<RichColor Color=\"1, 0, 0, 1\">Couldn't send {0} points to {1}: the shop database couldn't be updated. Your {0} points were returned.</>";
+		std::string trade_refund_failed = "<RichColor Color=\"1, 0, 0, 1\">Couldn't send {0} points to {1}: the shop database couldn't be updated, and your {0} points couldn't be returned. Please tell an admin.</>";
 	};
 
 	inline TradeTexts ParseTradeTexts(const nlohmann::json& arkshop_config)
@@ -783,6 +786,8 @@ namespace ShopUi
 		read("CantGivePoints", texts.cant_give_points);
 		read("NoPlayer", texts.no_player);
 		read("RefundError", texts.refund_error);
+		read("TradeRefunded", texts.trade_refunded);
+		read("TradeRefundFailed", texts.trade_refund_failed);
 		return texts;
 	}
 

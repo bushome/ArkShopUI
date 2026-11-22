@@ -364,6 +364,12 @@ static void TestCrossTrade()
 	CHECK(texts.sender == "Shop" && texts.sent_points == "Sent {0} to {1}");
 	CHECK(texts.no_points == TradeTexts().no_points);
 	CHECK(ParseTradeTexts(Json("[]")).sender == "ArkShop");
+	{
+		const TradeTexts refund = ParseTradeTexts(Json(R"({ "Messages": { "TradeRefunded": "Back {0} from {1}", "TradeRefundFailed": 3 } })"));
+		CHECK(refund.trade_refunded == "Back {0} from {1}");
+		CHECK(refund.trade_refund_failed.find("couldn't be returned") != std::string::npos);
+		CHECK(FormatText(refund.trade_refunded, { "5", "Bob" }) == "Back 5 from Bob");
+	}
 	CHECK(FormatText("Sent {0} to {1}", { "50", "Bob" }) == "Sent 50 to Bob");
 	CHECK(FormatText("{1}{0}{2} {x} {} {", { "a", "b" }) == "ba{2} {x} {} {");
 	CHECK(FormatText("<RichColor Color=\"0, 1, 0, 1\">{0}</>", { "{1}" }) == "<RichColor Color=\"0, 1, 0, 1\">{1}</>");

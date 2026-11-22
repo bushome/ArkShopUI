@@ -198,6 +198,19 @@ RCON and admin console (in game the player must be an admin).
 
 `ArkShop.Reload` runs the same reload after ArkShop has re-read its own config.
 
+### DLL updates and unloading
+
+`PluginInfo.json` sets `PreventUnloading: true`. ArkShopUI hooks the shared `UObject.ProcessEvent`
+path; an unload/load test with ItemsPlusAscended installed produced a hook-chain stack overflow.
+The API therefore blocks `plugins.unload ArkShopUI` and defers `.dll.ArkApi` binary replacement until
+the server restarts. Use a normal server restart to install DLL updates. This is containment for the
+observed hook-chain interaction, not a correction to the API's hook rebuilding.
+
+`ArkShopUI.Reload` and `ArkShop.Reload` still reload configuration/shop data without unloading the DLL.
+The API reads PreventUnloading when it loads the plugin: updating PluginInfo on an already-running
+instance does not change its stored flag. Install the metadata and restart normally; do not unload
+the old instance to apply this protection.
+
 ## Troubleshooting
 
 | Symptom | Cause and fix |

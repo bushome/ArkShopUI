@@ -29,6 +29,10 @@ BuiltIn tracking, correct database online/offline state and trade-list rendering
 working on the test server on Nov 18. Its failure/recovery and remaining regression checks precede
 live rollout; see [ASA setup](ASA/README.md#install). BuiltIn requires its own shared tracking table.
 
+**Binary updates require a server restart.** DLL unload/reload with ItemsPlusAscended installed caused
+a shared-hook stack overflow; the plugin now sets `PreventUnloading` as containment. Configuration
+reload through `ArkShopUI.Reload` remains supported. See [DLL updates](ASA/README.md#dll-updates-and-unloading).
+
 | Folder | Game | Server API | Player key |
 |---|---|---|---|
 | [`ASA`](ASA/README.md) | ARK: Survival Ascended | [AsaApi](https://github.com/ArkServerApi/AsaApi) (shared checkout through `AsaApiDir`) | EOS ID |

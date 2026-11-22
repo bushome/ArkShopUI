@@ -17,11 +17,14 @@ namespace ArkShopApi
 	using SpendPointsFn = bool (*)(int amount, const FString& eos_id);
 	using GetPointsFn = int (*)(const FString& eos_id);
 	using IsPlayerExistsFn = bool (*)(const FString& eos_id);
+	using RefundPointsFn = bool (*)(int amount, const FString& eos_id);
 
 	constexpr const char* kAddPoints = "?AddPoints@Points@ArkShop@@YA_NHAEBVFString@@@Z";
 	constexpr const char* kSpendPoints = "?SpendPoints@Points@ArkShop@@YA_NHAEBVFString@@@Z";
 	constexpr const char* kGetPoints = "?GetPoints@Points@ArkShop@@YAHAEBVFString@@@Z";
 	constexpr const char* kIsPlayerExists = "?IsPlayerExists@DBHelper@ArkShop@@YA_NAEBVFString@@@Z";
+	// Optional: only ArkShop builds that export it. Adds points back without the "received points" message.
+	constexpr const char* kRefundPoints = "?RefundPoints@Points@ArkShop@@YA_NHAEBVFString@@@Z";
 
 	struct Api
 	{
@@ -29,6 +32,7 @@ namespace ArkShopApi
 		SpendPointsFn spend_points = nullptr;
 		GetPointsFn get_points = nullptr;
 		IsPlayerExistsFn is_player_exists = nullptr;
+		RefundPointsFn refund_points = nullptr;   // optional; nullptr on an ArkShop without the export
 		std::string problem;   // empty when all four were found
 
 		bool Ready() const { return problem.empty(); }
@@ -56,6 +60,7 @@ namespace ArkShopApi
 		api.spend_points = Lookup<SpendPointsFn>(module, kSpendPoints, api.problem);
 		api.get_points = Lookup<GetPointsFn>(module, kGetPoints, api.problem);
 		api.is_player_exists = Lookup<IsPlayerExistsFn>(module, kIsPlayerExists, api.problem);
+		api.refund_points = reinterpret_cast<RefundPointsFn>(reinterpret_cast<void*>(GetProcAddress(module, kRefundPoints)));
 		return api;
 	}
 }

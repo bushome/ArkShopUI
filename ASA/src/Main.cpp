@@ -983,10 +983,14 @@ namespace
 		}
 		if (!shop.add_points(amount, receiver))
 		{
-			const bool refunded = shop.add_points(amount, sender);
+			// ArkShop's RefundPoints gives the points back without its "You have received points" message.
+			// An ArkShop without that export falls back to AddPoints, which sends it.
+			const bool refunded = shop.refund_points != nullptr ? shop.refund_points(amount, sender)
+				: shop.add_points(amount, sender);
 			Log::GetLog()->error("Cross-map trade: adding {} points to {} failed; {} {}", amount, receiver_id,
 				refunded ? "refunded to" : "REFUND FAILED for", sender_id);
-			Tell(controller, texts.refund_error);
+			Tell(controller, ShopUi::FormatText(refunded ? texts.trade_refunded : texts.trade_refund_failed,
+				{ std::to_string(amount), receiver_name }));
 			return;
 		}
 
