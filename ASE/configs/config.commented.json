@@ -1,0 +1,129 @@
+{
+  // Everything outside "Plugin" is handed to the shop UI mod as it is; the mod reads its settings
+  // from it. Settings left out keep the mod's own default.
+
+  // Key that opens the shop: F1 to F12.
+  "UiKey": "F3",
+
+  // true: hide the shop's buff icon.
+  "HideBuffIcon": false,
+
+  // true: hide the shop entry in the radial menu (holding R on PC).
+  "HideMultiUse": false,
+
+  // Further settings the mod understands (add the ones wanted):
+  //   "ShopName": "My Shop",                 title of the shop window
+  //   "WebsiteUrl": "https://...",           target of the website button
+  //   "DiscordUrl": "https://...",           target of the Discord button
+  //   "UseSteamOverlay": false,              true: open links in the Steam overlay browser
+  //   "VoteRewards": false,                  true: show the claim votes button (needs a vote plugin)
+  //   "DisableSellButton": false,            true: hide the sell view
+  //   "DisableTradeButton": false,           true: hide the trade view
+  //   "OverrideShopIcon": "/Game/...",       asset path of another buff icon
+  //   "OverrideCurrencyIcon": "/Game/...",   asset path of another currency icon
+  //   "OverrideLabels": [ { "ItemsTabLabel": "Items" }, { "KitsTabLabel": "Kits" }, ... ]
+  //       one object per label: ItemsTabLabel, KitsTabLabel, StashTabLabel, SellTabLabel,
+  //       TradeTabLabel, BuyViewLabel, SellViewLabel, TradeViewLabel, BuyLabel, SellLabel,
+  //       RedeemLabel, WebsiteLabel, DiscordLabel, ClaimVotesLabel
+
+  // Settings of the plugin itself. Not sent to the mod.
+  "Plugin": {
+    // Shortest time between two shop actions of the same kind by one player, in milliseconds (0 to
+    // 10000; 0 = no limit). Clicks arriving faster are dropped.
+    "MinActionIntervalMs": 150,
+
+    // false: the trade tab lists nobody and trade requests are ignored.
+    "EnableTrade": true,
+
+    // true: write every shop action (the command issued for the player) to the plugin log.
+    "LogActions": false,
+
+    // true: the stash view lists only kits the player holds at least one of. false: every kit in
+    // ArkShop's config is listed, including those with an amount of 0.
+    "HideEmptyKits": true,
+
+    // Trade with players on the cluster's other maps, and optionally with players who are offline.
+    // Off: the trade tab lists only players on this map, and trades go through ArkShop's /trade.
+    // On: the list continues with players online elsewhere and, with IncludeOffline, recently seen
+    // offline characters, from the selected PlayerDirectorySource. Only players
+    // with an ArkShop row are listed. A trade to someone not on this map is done by this plugin
+    // through ArkShop's point functions, with /trade's checks and messages; the receiver sees the
+    // new balance the next time they open the shop. Needs every map on the same ArkShop MySQL
+    // database, and the database grants from the SQL script for the selected source.
+    "CrossServerTrade": {
+      "Enabled": false,
+
+      // ExternalPlugins: existing read-only ServerComms/PlayerLogin integration; no tracking writes.
+      // BuiltIn: ArkShopUI tracks players itself; neither external plugin is required. Provision
+      // Tables.Directory with sql/arkshopui-builtin.sql first. Switching sources takes effect on reload.
+      "PlayerDirectorySource": "ExternalPlugins",
+
+      // true: also list players who are offline, most recently seen first.
+      "IncludeOffline": false,
+
+      // Offline players are listed if their character was seen within this many days (1 to 365).
+      "OfflineDays": 14,
+
+      // Most players in one trade list (1 to 500). Applies to every trade list, also with Enabled
+      // false. Players on this map come first, then other maps, then offline.
+      "MaxEntries": 100,
+
+      // The list is cut before its text would pass this many characters (2000 to 20000); a list
+      // with any non-ASCII name counts double. Too long a list in one call can disconnect the
+      // player. Applies to every trade list, like MaxEntries.
+      "MaxTradeListChars": 16000,
+
+      // The list from the database is reused for this many seconds (2 to 300). Opening the trade
+      // tab after that reads it again; the tab fills in a moment later.
+      "RefreshSeconds": 10,
+
+      // true: each cross-map trade is posted to ArkShop's Discord webhook (General.Discord in
+      // ArkShop's config), in the same format as ArkShop's own trade lines. Always written to this
+      // plugin's log.
+      "PostToArkShopDiscord": true,
+
+      // Put in front of offline players' names in the trade list, so players can tell them from
+      // players who are online. Display only: the trade goes by the player's id, and the search box
+      // still finds the name. "" for no marker. At most 32 characters.
+      "OfflineMarker": "* ",
+
+      // Shown to the sender when a trade could not be carried out (ArkShop not running, a
+      // database error). No points have moved when this is shown.
+      "TradeFailedMessage": "<RichColor Color=\"1, 0, 0, 1\">The trade could not be completed. No points were moved.</>",
+
+      // BuiltIn only. Every map needs a UNIQUE stable key: use ServerKey here, or leave empty to
+      // read -ServerKey= from the launch line. No automatic map-name fallback for tracking identity.
+      "BuiltIn": {
+        "ServerKey": "",
+        // Player changes are observed once per second; unchanged snapshots are renewed this often (5-300s).
+        "HeartbeatSeconds": 30,
+        // A crashed/disconnected server's players become offline after this age. At least three
+        // heartbeats, at most 3600 seconds. Use the same timeout on all maps.
+        "OnlineTimeoutSeconds": 120
+      },
+
+      // MariaDB connection. ExternalPlugins needs SELECT only. BuiltIn also needs INSERT/UPDATE
+      // on its directory table; ArkShop point balances still use ArkShop's exported functions.
+      "Mysql": {
+        "Host": "127.0.0.1",
+        "Port": 3306,
+        "User": "arkshopui",
+        "Password": "change-me",
+        // false: plain connection (local or LAN MariaDB without TLS). true: require TLS.
+        "Ssl": false
+      },
+
+      // Where the lists are read, as "database.table".
+      "Tables": {
+        // ServerComms' live list of who is online on which map.
+        "PlayersOnline": "servercomms.players_online",
+        // PlayerLogin's characters, with name, tribe and when last seen.
+        "Characters": "playerlogin.characters",
+        // ArkShop's players table (MysqlPlayersTable in ArkShop's config, default ArkShopPlayers).
+        "ShopPlayers": "shopase.arkshopplayers",
+        // BuiltIn only: this plugin's own shared table, provisioned by an admin using the SQL script.
+        "Directory": "shopase.arkshopui_players"
+      }
+    }
+  }
+}

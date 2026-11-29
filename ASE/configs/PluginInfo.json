@@ -1,0 +1,11 @@
+{
+  "FullName": "ArkShopUI",
+  "Description": "Connects ArkShop to the in-game shop window of the Ark Shop UI mod (ARK: Survival Evolved).",
+  "Version": 1.0,
+  "MinApiVersion": 3.5,
+  "PreventUnloading": true,
+  "Dependencies": [
+    "ArkShop",
+    "Permissions"
+  ]
+}

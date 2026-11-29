@@ -1,0 +1,41 @@
+{
+  "UiKey": "F3",
+  "HideBuffIcon": false,
+  "HideMultiUse": false,
+  "Plugin": {
+    "MinActionIntervalMs": 150,
+    "EnableTrade": true,
+    "LogActions": false,
+    "HideEmptyKits": true,
+    "CrossServerTrade": {
+      "Enabled": false,
+      "PlayerDirectorySource": "ExternalPlugins",
+      "IncludeOffline": false,
+      "OfflineDays": 14,
+      "MaxEntries": 100,
+      "MaxTradeListChars": 16000,
+      "RefreshSeconds": 10,
+      "PostToArkShopDiscord": true,
+      "OfflineMarker": "* ",
+      "TradeFailedMessage": "<RichColor Color=\"1, 0, 0, 1\">The trade could not be completed. No points were moved.</>",
+      "BuiltIn": {
+        "ServerKey": "",
+        "HeartbeatSeconds": 30,
+        "OnlineTimeoutSeconds": 120
+      },
+      "Mysql": {
+        "Host": "127.0.0.1",
+        "Port": 3306,
+        "User": "arkshopui",
+        "Password": "change-me",
+        "Ssl": false
+      },
+      "Tables": {
+        "PlayersOnline": "servercomms.players_online",
+        "Characters": "playerlogin.characters",
+        "ShopPlayers": "shopase.arkshopplayers",
+        "Directory": "shopase.arkshopui_players"
+      }
+    }
+  }
+}
