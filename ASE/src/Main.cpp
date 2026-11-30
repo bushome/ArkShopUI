@@ -1569,7 +1569,12 @@ extern "C" __declspec(dllexport) void Plugin_Init()
 
 	RequireSymbols();
 	if (!g_symbols_ok)
-		throw std::runtime_error("this AseApi build lacks fields or functions the plugin needs (see above); plugin left off");
+	{
+		// Not a throw: Plugin_Init is extern "C", and with /EHsc an exception leaving it would end the server.
+		// Nothing is registered yet, so the plugin just stays loaded and off.
+		Log::GetLog()->error("This AseApi build lacks fields or functions the plugin needs (see above); the plugin stays off");
+		return;
+	}
 
 	std::string error;
 	if (!LoadState(error))
