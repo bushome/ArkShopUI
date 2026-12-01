@@ -21,6 +21,15 @@ ENDORSED BY OR SUPPORTED BY THE ARKSERVERAPI TEAM (ASAAPI, ARKSHOP), THE OFFICIA
 AUTHOR OF THE MX-E ARK SHOP UI MOD IN ANY CAPACITY. DO NOT ASK THEM FOR SUPPORT WITH IT. YOU ACCEPT ANY AND
 ALL RISK USING ANY PART OF THIS PROJECT FOR YOUR USE. THAT SAID, READ BELOW.....
 
+## Why this exists
+
+The original ArkShopUI plugin is closed source and only works with the current official ArkShop
+release. Servers running any other ArkShop build, such as a self-built or fixed one, lose the shop
+window, and without the source the original can't be rebuilt to match. So this plugin was written
+from scratch, from the ground up: from the mod's server-side interface and ArkShop's open source.
+It contains no code from the original plugin, and because it is built from source it can be rebuilt
+against whichever ArkShop a server runs.
+
 **Status: in use on the author's ASA and ASE clusters.** Every feature has been tested in game on ASA: shop window (hotkey and `/shop`), buy item, buy kit, redeem, sell, trade, points, reload, and cross-map and offline trade. The ASE port has been tested on an Aquatica-build ASE cluster: shop window, purchases and cross-map trade.
 
 **Downloads** are on the [Releases](https://github.com/bushome/ArkShopUI/releases) page, one zip per game (`ArkShopUI-ASA-<version>.zip`, `ArkShopUI-ASE-<version>.zip`), built by GitHub Actions against the [AsaApi](https://github.com/bushome/AsaApi) and [AseApi](https://github.com/bushome/AseApi) forks. Copy the zip's `ArkShopUI` folder into `ShooterGame\Binaries\Win64\ArkApi\Plugins`. ArkShop and Permissions must be installed; the shop mod must be on the server and the players' clients.
