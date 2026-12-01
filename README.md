@@ -21,20 +21,23 @@ ENDORSED BY OR SUPPORTED BY THE ARKSERVERAPI TEAM (ASAAPI, ARKSHOP), THE OFFICIA
 AUTHOR OF THE MX-E ARK SHOP UI MOD IN ANY CAPACITY. DO NOT ASK THEM FOR SUPPORT WITH IT. YOU ACCEPT ANY AND
 ALL RISK USING ANY PART OF THIS PROJECT FOR YOUR USE. THAT SAID, READ BELOW.....
 
-**Status: in use on the live cluster.** Every feature tested in game: shop window (hotkey and `/shop`), buy item, buy kit, redeem, sell, trade, points, reload. Cross-map and offline trade (1.1) tested in game and in use on every server. The new build's first-login UI, online/offline recipient display and offline marker (`OfflineMarker`) were verified on the test server on Nov 18; live rollout of that build remains pending. Private use on the owner's own servers; not published.
+**Status: in use on the author's ASA and ASE clusters.** Every feature has been tested in game on ASA: shop window (hotkey and `/shop`), buy item, buy kit, redeem, sell, trade, points, reload, and cross-map and offline trade. The ASE port has been tested on an Aquatica-build ASE cluster: shop window, purchases and cross-map trade.
 
-Version 1.2 adds optional built-in player tracking for cross-map/offline trading without ServerComms
+**Downloads** are on the [Releases](https://github.com/bushome/ArkShopUI/releases) page, one zip per game (`ArkShopUI-ASA-<version>.zip`, `ArkShopUI-ASE-<version>.zip`), built by GitHub Actions against the [AsaApi](https://github.com/bushome/AsaApi) and [AseApi](https://github.com/bushome/AseApi) forks. Copy the zip's `ArkShopUI` folder into `ShooterGame\Binaries\Win64\ArkApi\Plugins`. ArkShop and Permissions must be installed; the shop mod must be on the server and the players' clients.
+
+Version 1.2 (ASA) adds optional built-in player tracking for cross-map/offline trading without ServerComms
 or PlayerLogin. `PlayerDirectorySource` defaults to `ExternalPlugins`, preserving existing configs.
-BuiltIn tracking, correct database online/offline state and trade-list rendering were also reported
-working on the test server on Nov 18. Its failure/recovery and remaining regression checks precede
-live rollout; see [ASA setup](ASA/README.md#install). BuiltIn requires its own shared tracking table.
+BuiltIn requires its own shared tracking table; see [ASA setup](ASA/README.md#install).
 
 **Binary updates require a server restart.** DLL unload/reload with ItemsPlusAscended installed caused
-a shared-hook stack overflow; the plugin now sets `PreventUnloading` as containment. Configuration
+a shared-hook stack overflow; the plugin sets `PreventUnloading` as containment. Configuration
 reload through `ArkShopUI.Reload` remains supported. See [DLL updates](ASA/README.md#dll-updates-and-unloading).
 
-| Folder | Game | Server API | Player key |
-|---|---|---|---|
-| [`ASA`](ASA/README.md) | ARK: Survival Ascended | [AsaApi](https://github.com/ArkServerApi/AsaApi) (shared checkout through `AsaApiDir`) | EOS ID |
+| Folder | Game | Mod | Server API | Player key |
+|---|---|---|---|---|
+| [`ASA`](ASA/README.md) | ARK: Survival Ascended | MX-E Ark Shop UI (CurseForge 942249) | [AsaApi](https://github.com/bushome/AsaApi) (`AsaApiDir`) | EOS ID |
+| [`ASE`](ASE/README.md) | ARK: Survival Evolved (Aquatica build) | Ark Shop UI (Steam Workshop 2693727499) | [AseApi](https://github.com/bushome/AseApi) (`AseApiDir`) | Steam ID |
 
-There is no ASE version: the mod it talks to is an ASA mod.
+## License
+
+The plugin is MIT licensed (`LICENSE`). It links MariaDB Connector/C, which is LGPL 2.1 (`LICENSE-LGPL-2.1.txt`); `THIRD-PARTY-NOTICES.md` lists every bundled library and its licence.

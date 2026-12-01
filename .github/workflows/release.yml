@@ -1,0 +1,130 @@
+name: Release
+
+# Builds ArkShopUI for ASA (against the AsaApi fork) and ASE (against the
+# AseApi fork) and publishes one zip per game. The API headers come from the
+# fork's tag and the import library from that tag's release, so the API itself
+# isn't rebuilt here.
+# Tag ASA-v<version> or ASE-v<version> (matching that folder's
+# configs/PluginInfo.json) to publish that game's release; "Run workflow" on
+# the Actions tab builds both zips without publishing.
+
+on:
+  push:
+    tags: [ "ASA-v*", "ASE-v*" ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  ASAAPI_REPO: bushome/AsaApi
+  ASAAPI_TAG: v2.11-bb.1
+  ASEAPI_REPO: bushome/AseApi
+  ASEAPI_TAG: v3.56-bb.1
+  VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\vcpkg-cache
+
+jobs:
+  build:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        game: [ ASA, ASE ]
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Decide whether this game is being built
+        id: run
+        run: |
+          $game = '${{ matrix.game }}'
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and -not $env:GITHUB_REF_NAME.StartsWith("$game-v")) {
+            "build=false" >> $env:GITHUB_OUTPUT
+          } else {
+            "build=true" >> $env:GITHUB_OUTPUT
+          }
+
+      - uses: actions/checkout@v6
+        if: steps.run.outputs.build == 'true'
+        with:
+          path: src
+
+      - name: Check the tag against PluginInfo.json
+        if: steps.run.outputs.build == 'true'
+        id: info
+        run: |
+          $game = '${{ matrix.game }}'
+          $info = Get-Content "src/$game/configs/PluginInfo.json" -Raw | ConvertFrom-Json
+          $version = "$($info.Version)"
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "$game-v$version") {
+            throw "Tag $env:GITHUB_REF_NAME does not match $game/configs/PluginInfo.json Version $version (expected $game-v$version)"
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Get the server API (headers from the tag, import library from its release)
+        if: steps.run.outputs.build == 'true'
+        id: api
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $game = '${{ matrix.game }}'
+          if ($game -eq 'ASA') { $repo = $env:ASAAPI_REPO; $tag = $env:ASAAPI_TAG; $lib = 'AsaApi.lib'; $prop = 'AsaApiDir' }
+          else                 { $repo = $env:ASEAPI_REPO; $tag = $env:ASEAPI_TAG; $lib = 'ArkApi.lib'; $prop = 'AseApiDir' }
+          git clone --quiet --depth 1 --branch $tag "https://github.com/$repo.git" api
+          New-Item -ItemType Directory -Force api/out_lib | Out-Null
+          gh release download $tag --repo $repo --pattern $lib --dir api/out_lib --clobber
+          "prop=$prop" >> $env:GITHUB_OUTPUT
+          "dir=$((Resolve-Path api).Path)" >> $env:GITHUB_OUTPUT   # no trailing backslash (it would escape msbuild's closing quote); the project adds it
+
+      - name: vcpkg binary cache
+        if: steps.run.outputs.build == 'true'
+        uses: actions/cache@v5
+        with:
+          path: vcpkg-cache
+          key: vcpkg-${{ matrix.game }}-${{ hashFiles(format('src/{0}/vcpkg.json', matrix.game)) }}
+          restore-keys: vcpkg-${{ matrix.game }}-
+
+      - name: Prepare vcpkg
+        if: steps.run.outputs.build == 'true'
+        run: |
+          New-Item -ItemType Directory -Force vcpkg-cache | Out-Null
+          vcpkg integrate install
+
+      - uses: microsoft/setup-msbuild@v3
+        if: steps.run.outputs.build == 'true'
+
+      - name: Build
+        if: steps.run.outputs.build == 'true'
+        run: msbuild "src/${{ matrix.game }}/ArkShopUI.sln" /m /p:Configuration=Release /p:Platform=x64 "/p:${{ steps.api.outputs.prop }}=${{ steps.api.outputs.dir }}"
+
+      # The project's post-build step stages the plugin folder in out\ArkShopUI.
+      - name: Package
+        if: steps.run.outputs.build == 'true'
+        id: package
+        run: |
+          $game = '${{ matrix.game }}'
+          $zip = "ArkShopUI-$game-${{ steps.info.outputs.version }}.zip"
+          $stage = "src/$game/out/ArkShopUI"
+          Get-ChildItem $stage | Select-Object Name, Length | Format-Table -AutoSize | Out-String -Width 200
+          Compress-Archive -Path $stage -DestinationPath $zip
+          "zip=$zip" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@v6
+        if: steps.run.outputs.build == 'true'
+        with:
+          name: ArkShopUI-${{ matrix.game }}
+          path: ${{ steps.package.outputs.zip }}
+
+      - name: Release
+        if: steps.run.outputs.build == 'true' && github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ArkShopUI ${{ matrix.game }} ${{ steps.info.outputs.version }}
+          body: |
+            ArkShopUI ${{ steps.info.outputs.version }} for ${{ matrix.game == 'ASA' && 'ARK: Survival Ascended, built against AsaApi' || 'ARK: Survival Evolved (Aquatica build), built against AseApi' }} ${{ matrix.game == 'ASA' && env.ASAAPI_TAG || env.ASEAPI_TAG }}.
+
+            Independent, unofficial plugin: not affiliated with the ArkServerApi team, the official ArkShopUI plugin or the shop mod's author. See the [README](https://github.com/bushome/ArkShopUI#readme).
+
+            Install: copy the zip's `ArkShopUI` folder into `ShooterGame\Binaries\Win64\ArkApi\Plugins`, keeping your own `config.json`. Needs ArkShop and Permissions, and the shop mod on the server and clients. Binary updates need a server restart (`PreventUnloading`).
+          files: ${{ steps.package.outputs.zip }}
