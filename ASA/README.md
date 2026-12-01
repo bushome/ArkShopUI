@@ -69,12 +69,11 @@ Connects ArkShop to the in-game shop window of the MX-E Ark Shop UI mod (`/FC_Ar
 
 ## Build
 
-**Shared API checkout (optional):** the project builds against `extern\AsaApi` by default. To build several plugins against one shared AsaApi checkout instead, set the MSBuild property `AsaApiDir` to that folder, for example in a `Directory.Build.props` placed above the repo; the submodule then doesn't need to be checked out.
+**AsaApi:** set the MSBuild property `AsaApiDir` to an AsaApi checkout (`/p:AsaApiDir=...`, or a `Directory.Build.props` placed above the repo, which also lets several plugins share one checkout). Without it the project looks in `extern\AsaApi`.
 
 Requirements: Visual Studio 2026 with the "Desktop development with C++" workload (v145 toolset).
 
-This folder has no `extern\AsaApi` submodule yet, so `AsaApiDir` must point at an AsaApi checkout whose
-`out_lib\AsaApi.lib` is built (in `C:\Dev` the shared `Directory.Build.props` already does this).
+The checkout needs `out_lib\AsaApi.lib`: build AsaApi, or copy `AsaApi.lib` from an [AsaApi release](https://github.com/bushome/AsaApi/releases).
 
 Open `ArkShopUI.sln`, select **Release / x64**, build.
 
@@ -237,7 +236,7 @@ cross-map trade logic (settings, queries, list building and size limit, texts, l
 no game, server API DLL or Windows:
 
 ```
-cl /std:c++20 /EHsc /I C:\Dev\Api\AsaApi\AsaApi\Core\Public /I src tests\logic_tests.cpp
+cl /std:c++20 /EHsc /I <AsaApi checkout>\AsaApi\Core\Public /I src tests\logic_tests.cpp
 logic_tests.exe configs\config.json --shipped
 logic_tests.exe configs\config.commented.json --shipped
 ```

@@ -1,15 +1,15 @@
 # Third-party notices
 
-ArkShopUI.dll (ASA build) includes code from the following projects: nlohmann/json, spdlog and fmt
-compiled in through the AsaApi headers, and MariaDB Connector/C with zlib linked in statically. Their
+ArkShopUI.dll (ASA and ASE builds) includes code from the following projects: nlohmann/json, spdlog and fmt
+compiled in through the server API headers (AsaApi / AseApi), and MariaDB Connector/C with zlib linked in statically. Their
 licenses require these notices to accompany copies of the plugin.
 
 The AsaApi and ArkServerApi (AseApi) server APIs are not included in this repository or in release
-builds; they are git submodules that carry their own LICENSE files. The current fmt from vcpkg, which is
-also compiled into the ASA build, does not require a notice for binary distribution under its license's
+builds; each carries its own LICENSE file. The current fmt from vcpkg, which is
+also compiled into both builds, does not require a notice for binary distribution under its license's
 exception. The older fmt 4.1 bundled inside spdlog (below) predates that exception, so it is listed.
 
-## nlohmann/json 3.10.2
+## nlohmann/json 3.12.0
 
 https://github.com/nlohmann/json
 

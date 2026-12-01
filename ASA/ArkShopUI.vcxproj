@@ -34,7 +34,7 @@
     <ProjectName>ArkShopUI</ProjectName>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
-  <!-- AsaApi location: a shared checkout when AsaApiDir is set (e.g. by a Directory.Build.props above the repo), otherwise the extern\AsaApi submodule. -->
+  <!-- AsaApi location: set AsaApiDir to an AsaApi checkout (msbuild /p:AsaApiDir=... or a Directory.Build.props above the repo); otherwise extern\AsaApi. -->
   <PropertyGroup>
     <AsaApiDir Condition="'$(AsaApiDir)' == ''">$(SolutionDir)extern\AsaApi\</AsaApiDir>
     <AsaApiDir>$([MSBuild]::EnsureTrailingSlash('$(AsaApiDir)'))</AsaApiDir>
@@ -102,9 +102,9 @@ copy /y "$(ProjectDir)sql\arkshopui-builtin.sql" "$(TargetDir)ArkShopUI\"</Comma
     </PostBuildEvent>
   </ItemDefinitionGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
-  <!-- Fail early with a readable message if the AsaApi submodule or its lib is missing. -->
+  <!-- Fail early with a readable message if AsaApi or its lib is missing. -->
   <Target Name="CheckAsaApi" BeforeTargets="PrepareForBuild">
-    <Error Condition="!Exists('$(AsaApiDir)AsaApi\Core\Public\API\ARK\Ark.h')" Text="AsaApi headers not found in $(AsaApiDir). Run: git submodule update --init --recursive, or point AsaApiDir at a shared AsaApi checkout" />
-    <Error Condition="!Exists('$(AsaApiDir)out_lib\AsaApi.lib')" Text="AsaApi.lib not found in $(AsaApiDir)out_lib. Build $(AsaApiDir)AsaApi.sln (Release, x64), or copy AsaApi.lib from the Lib folder of the AsaApi release zip." />
+    <Error Condition="!Exists('$(AsaApiDir)AsaApi\Core\Public\API\ARK\Ark.h')" Text="AsaApi headers not found in $(AsaApiDir). Set AsaApiDir to an AsaApi checkout." />
+    <Error Condition="!Exists('$(AsaApiDir)out_lib\AsaApi.lib')" Text="AsaApi.lib not found in $(AsaApiDir)out_lib. Build $(AsaApiDir)AsaApi.sln (Release, x64), or copy AsaApi.lib from an AsaApi release." />
   </Target>
 </Project>

@@ -34,7 +34,7 @@
     <ProjectName>ArkShopUI</ProjectName>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
-  <!-- AseApi location: a shared checkout when AseApiDir is set (e.g. by C:\Dev\Directory.Build.props), otherwise extern\AseApi. -->
+  <!-- AseApi location: set AseApiDir to an AseApi checkout (msbuild /p:AseApiDir=... or a Directory.Build.props above the repo); otherwise extern\AseApi. -->
   <PropertyGroup>
     <AseApiDir Condition="'$(AseApiDir)' == ''">$(SolutionDir)extern\AseApi\</AseApiDir>
     <AseApiDir>$([MSBuild]::EnsureTrailingSlash('$(AseApiDir)'))</AseApiDir>
@@ -104,6 +104,6 @@ copy /y "$(ProjectDir)sql\arkshopui-builtin.sql" "$(TargetDir)ArkShopUI\"</Comma
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <!-- Fail early with a readable message if AseApi or its lib is missing. -->
   <Target Name="CheckAseApi" BeforeTargets="PrepareForBuild">
-    <Error Condition="!Exists('$(AseApiDir)version\Core\Public\API\ARK\Ark.h') Or !Exists('$(AseApiDir)out_lib\ArkApi.lib')" Text="Point AseApiDir at the local AseApi checkout with a built out_lib\ArkApi.lib (C:\Dev\Directory.Build.props sets it)." />
+    <Error Condition="!Exists('$(AseApiDir)version\Core\Public\API\ARK\Ark.h') Or !Exists('$(AseApiDir)out_lib\ArkApi.lib')" Text="AseApi not found in $(AseApiDir). Set AseApiDir to an AseApi checkout with out_lib\ArkApi.lib (build it, or copy ArkApi.lib from an AseApi release)." />
   </Target>
 </Project>

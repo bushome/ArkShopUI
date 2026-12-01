@@ -54,10 +54,11 @@ looks for.
 
 ## Build
 
-Visual Studio 2026, Release x64. `AseApiDir` defaults to `$(SolutionDir)extern\AseApi\`; point it at
-`C:\Dev\Api\AseApi\` and build AseApi first (`out_lib\ArkApi.lib`). Dependencies come from
+Visual Studio 2026, Release x64. Set `AseApiDir` to an AseApi checkout (`/p:AseApiDir=...` or a
+`Directory.Build.props` above the repo; default `extern\AseApi\`) whose `out_lib\ArkApi.lib` is built, or copy
+`ArkApi.lib` from an [AseApi release](https://github.com/bushome/AseApi/releases). Dependencies come from
 `vcpkg.json`.
 
 The shared logic has standalone tests:
 
-    cl /std:c++20 /EHsc /I C:\Dev\Api\AseApi\version\Core\Public /I src tests\logic_tests.cpp && logic_tests.exe configs\config.json --shipped
+    cl /std:c++20 /EHsc /I <AseApi checkout>\version\Core\Public /I src tests\logic_tests.cpp && logic_tests.exe configs\config.json --shipped
