@@ -75,7 +75,10 @@ jobs:
           New-Item -ItemType Directory -Force api/out_lib | Out-Null
           gh release download $tag --repo $repo --pattern $lib --dir api/out_lib --clobber
           "prop=$prop" >> $env:GITHUB_OUTPUT
-          "dir=$((Resolve-Path api).Path)" >> $env:GITHUB_OUTPUT   # no trailing backslash (it would escape msbuild's closing quote); the project adds it
+          # The project only adds a trailing slash to its own default, not to a value passed on the
+          # command line, so pass one here. A forward slash, because "\" before the closing quote
+          # would escape it.
+          "dir=$((Resolve-Path api).Path)/" >> $env:GITHUB_OUTPUT
 
       - name: vcpkg binary cache
         if: steps.run.outputs.build == 'true'
