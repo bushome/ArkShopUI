@@ -50,3 +50,8 @@ reload through `ArkShopUI.Reload` remains supported. See [DLL updates](ASA/READM
 ## License
 
 The plugin is MIT licensed (`LICENSE`). It links MariaDB Connector/C, which is LGPL 2.1 (`LICENSE-LGPL-2.1.txt`); `THIRD-PARTY-NOTICES.md` lists every bundled library and its licence.
+
+## Development
+
+Developed with AI assistance (Claude Opus 5.5). Every change was reviewed and tested on a dedicated test server
+before going live.
