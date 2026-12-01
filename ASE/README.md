@@ -24,9 +24,9 @@ looks for.
 - **Permission groups.** When the window opens, the player's groups from the Permissions plugin are
   sent along, followed by `TribeSize:<n>` and `TribeOnline:<n>`.
 - **Checking the mod.** The mod's classes and functions are found by name about five seconds after
-  the map has loaded, and each function's parameters are compared with the ASE mod's layout
-  (`docs/ase-ui-signatures-2026-11-29.txt`). If a mod update changed them, the plugin logs the
-  differences and stays off; ArkShop then works through chat only.
+  the map has loaded, and each function's parameters are compared with the layout the plugin was
+  written against. If a mod update changed them, the plugin logs the differences and stays off;
+  ArkShop then works through chat only.
 
 ## Differences from the ASA plugin
 
@@ -45,8 +45,7 @@ looks for.
   `sql/arkshopui-builtin.sql` (`steam_id` column). Grants for ExternalPlugins are in
   `sql/arkshopui-user.sql`. Points move through ArkShop's exported `AddPoints`, `SpendPoints`,
   `GetPoints`, `IsPlayerExists` and `RefundPoints`.
-- `ROS_ClaimVote`, `ROS_OnShopDataParsed` and `ROS_NotifyUiSet` exist in the ASE mod but are not
-  handled (the official plugin's behaviour for them is not known).
+- `ROS_ClaimVote`, `ROS_OnShopDataParsed` and `ROS_NotifyUiSet` are not handled.
 
 ## Commands (admin console and RCON)
 
