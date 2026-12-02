@@ -1003,28 +1003,41 @@ namespace
 			Tell(controller, texts.no_player);
 			return;
 		}
-		if (shop.get_points(sender) < amount)
+		if (shop.transfer_points)
 		{
-			Tell(controller, texts.no_points);
-			return;
+			const int result = shop.transfer_points(sender, receiver, amount);
+			if (result != 1)
+			{
+				Tell(controller, result == 2 ? texts.no_points : g_state.settings.cross.trade_failed_message);
+				return;
+			}
 		}
-		if (!shop.spend_points(amount, sender))
+		else
 		{
-			Log::GetLog()->error("Cross-map trade: taking {} points from {} failed; nothing moved", amount, sender_id);
-			Tell(controller, g_state.settings.cross.trade_failed_message);
-			return;
-		}
-		if (!shop.add_points(amount, receiver))
-		{
-			// ArkShop's RefundPoints gives the points back without its "You have received points" message.
-			// An ArkShop without that export falls back to AddPoints, which sends it.
-			const bool refunded = shop.refund_points != nullptr ? shop.refund_points(amount, sender)
-				: shop.add_points(amount, sender);
-			Log::GetLog()->error("Cross-map trade: adding {} points to {} failed; {} {}", amount, receiver_id,
-				refunded ? "refunded to" : "REFUND FAILED for", sender_id);
-			Tell(controller, ShopUi::FormatText(refunded ? texts.trade_refunded : texts.trade_refund_failed,
-				{ std::to_string(amount), receiver_name }));
-			return;
+			// Stock ArkShop uses the original debit, credit, and refund interface.
+			if (shop.get_points(sender) < amount)
+			{
+				Tell(controller, texts.no_points);
+				return;
+			}
+			if (!shop.spend_points(amount, sender))
+			{
+				Log::GetLog()->error("Cross-map trade: taking {} points from {} failed; nothing moved", amount, sender_id);
+				Tell(controller, g_state.settings.cross.trade_failed_message);
+				return;
+			}
+			if (!shop.add_points(amount, receiver))
+			{
+				// ArkShop's RefundPoints gives the points back without its "You have received points" message.
+				// An ArkShop without that export falls back to AddPoints, which sends it.
+				const bool refunded = shop.refund_points != nullptr ? shop.refund_points(amount, sender)
+					: shop.add_points(amount, sender);
+				Log::GetLog()->error("Cross-map trade: adding {} points to {} failed; {} {}", amount, receiver_id,
+					refunded ? "refunded to" : "REFUND FAILED for", sender_id);
+				Tell(controller, ShopUi::FormatText(refunded ? texts.trade_refunded : texts.trade_refund_failed,
+					{ std::to_string(amount), receiver_name }));
+				return;
+			}
 		}
 
 		Tell(controller, ShopUi::FormatText(texts.sent_points, { std::to_string(amount), receiver_name }));

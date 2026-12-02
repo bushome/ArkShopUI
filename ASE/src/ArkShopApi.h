@@ -18,6 +18,7 @@ namespace ArkShopApi
 	using GetPointsFn = int (*)(uint64 steam_id);
 	using IsPlayerExistsFn = bool (*)(uint64 steam_id);
 	using RefundPointsFn = bool (*)(int amount, uint64 steam_id);
+	using TransferPointsFn = int (*)(uint64 sender, uint64 receiver, int amount);
 
 	constexpr const char* kAddPoints = "?AddPoints@Points@ArkShop@@YA_NH_K@Z";
 	constexpr const char* kSpendPoints = "?SpendPoints@Points@ArkShop@@YA_NH_K@Z";
@@ -33,6 +34,7 @@ namespace ArkShopApi
 		GetPointsFn get_points = nullptr;
 		IsPlayerExistsFn is_player_exists = nullptr;
 		RefundPointsFn refund_points = nullptr;   // optional; nullptr on an ArkShop without the export
+		TransferPointsFn transfer_points = nullptr;
 		std::string problem;   // empty when all four were found
 
 		bool Ready() const { return problem.empty(); }
@@ -61,6 +63,7 @@ namespace ArkShopApi
 		api.get_points = Lookup<GetPointsFn>(module, kGetPoints, api.problem);
 		api.is_player_exists = Lookup<IsPlayerExistsFn>(module, kIsPlayerExists, api.problem);
 		api.refund_points = reinterpret_cast<RefundPointsFn>(reinterpret_cast<void*>(GetProcAddress(module, kRefundPoints)));
+		api.transfer_points = reinterpret_cast<TransferPointsFn>(reinterpret_cast<void*>(GetProcAddress(module, "ArkShop_TransferPoints")));
 		return api;
 	}
 }
