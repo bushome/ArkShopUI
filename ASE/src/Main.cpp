@@ -88,6 +88,7 @@ namespace
 		DWORD64 struct_children = 0;     // UStruct.Children                  UField*   (functions and properties)
 		DWORD64 ufield_next = 0;         // UField.Next                       UField*
 		DWORD64 property_size = 0;       // UProperty.ElementSize             int32
+		DWORD64 property_array_dim = 0;  // UProperty.ArrayDim                int32
 		DWORD64 property_flags = 0;      // UProperty.PropertyFlags           uint64
 		DWORD64 property_offset = 0;     // UProperty.Offset_Internal         int32
 	};
@@ -115,6 +116,7 @@ namespace
 		g_off.struct_children = OffsetOf("UStruct.Children");
 		g_off.ufield_next = OffsetOf("UField.Next");
 		g_off.property_size = OffsetOf("UProperty.ElementSize");
+		g_off.property_array_dim = OffsetOf("UProperty.ArrayDim");
 		g_off.property_flags = OffsetOf("UProperty.PropertyFlags");
 		g_off.property_offset = OffsetOf("UProperty.Offset_Internal");
 
@@ -216,6 +218,8 @@ namespace
 			param.name = ObjectName(field);
 			param.offset = At<int>(field, g_off.property_offset);
 			param.size = At<int>(field, g_off.property_size);
+			param.property_type = ObjectName(ClassOf(field));
+			param.array_dim = At<int>(field, g_off.property_array_dim);
 			out.push_back(std::move(param));
 		}
 		return out;
@@ -284,7 +288,7 @@ namespace
 	}
 
 	// ------------------------------------------------------------------------------------------
-	// State. Game thread only, except g_binding, which the hook reads from any thread.
+	// State used by shop handlers and bindings on the game thread.
 	// ------------------------------------------------------------------------------------------
 
 	struct State
@@ -298,7 +302,7 @@ namespace
 	};
 	State g_state;
 
-	std::vector<std::unique_ptr<Binding>> g_bindings;   // all kept until unload; the hook may still read an old one
+	std::vector<std::unique_ptr<Binding>> g_bindings;   // all kept until unload; a reentrant game-thread call may still read an old one
 	std::atomic<const Binding*> g_binding{ nullptr };
 	std::atomic<DWORD> g_game_thread{ 0 };
 	bool g_hook_installed = false;
@@ -1229,8 +1233,14 @@ namespace
 	// load and two compares.
 	void Hook_UObject_ProcessEvent(UObject* _this, UFunction* function, void* parms)
 	{
+		if (!OnGameThread() || _this == nullptr || function == nullptr)
+		{
+			UObject_ProcessEvent_original(_this, function, parms);
+			return;
+		}
+
 		const Binding* binding = g_binding.load(std::memory_order_acquire);
-		if (binding == nullptr || _this == nullptr || function == nullptr)
+		if (binding == nullptr)
 		{
 			UObject_ProcessEvent_original(_this, function, parms);
 			return;
@@ -1259,7 +1269,7 @@ namespace
 				break;
 			}
 		}
-		if (fn < 0 || !OnGameThread())
+		if (fn < 0)
 		{
 			UObject_ProcessEvent_original(_this, function, parms);
 			return;

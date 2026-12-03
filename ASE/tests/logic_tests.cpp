@@ -232,12 +232,14 @@ static void TestSpecs()
 	CHECK(kFirstOutgoing == kGetShopData + 1);
 
 	const FunctionSpec& purchase = specs[kOnPurchaseTry];
-	CHECK(SignatureProblem(purchase, true, { { "Type", 0, 1 }, { "Name", 8, 16 }, { "amount", 24, 4 } }).empty());
+	CHECK(SignatureProblem(purchase, true, { { "Type", 0, 1, "ByteProperty" }, { "Name", 8, 16, "StrProperty" }, { "amount", 24, 4, "IntProperty" } }).empty());
 	CHECK(!SignatureProblem(purchase, false, {}).empty());
-	CHECK(!SignatureProblem(purchase, true, { { "Type", 0, 1 }, { "Name", 8, 16 } }).empty());
-	CHECK(!SignatureProblem(purchase, true, { { "Type", 0, 1 }, { "Name", 8, 16 }, { "Amount", 28, 4 } }).empty());
-	CHECK(!SignatureProblem(purchase, true, { { "Type", 0, 4 }, { "Name", 8, 16 }, { "amount", 24, 4 } }).empty());
-	CHECK(!SignatureProblem(purchase, true, { { "Kind", 0, 1 }, { "Name", 8, 16 }, { "amount", 24, 4 } }).empty());
+	CHECK(!SignatureProblem(purchase, true, { { "Type", 0, 1, "ByteProperty" }, { "Name", 8, 16, "StrProperty" } }).empty());
+	CHECK(!SignatureProblem(purchase, true, { { "Type", 0, 1, "ByteProperty" }, { "Name", 8, 16, "StrProperty" }, { "Amount", 28, 4, "IntProperty" } }).empty());
+	CHECK(!SignatureProblem(purchase, true, { { "Type", 0, 4, "ByteProperty" }, { "Name", 8, 16, "StrProperty" }, { "amount", 24, 4, "IntProperty" } }).empty());
+	CHECK(!SignatureProblem(purchase, true, { { "Kind", 0, 1, "ByteProperty" }, { "Name", 8, 16, "StrProperty" }, { "amount", 24, 4, "IntProperty" } }).empty());
+	CHECK(!SignatureProblem(purchase, true, { { "Type", 0, 1, "BoolProperty" }, { "Name", 8, 16, "StrProperty" }, { "amount", 24, 4, "IntProperty" } }).empty());
+	CHECK(!SignatureProblem(purchase, true, { { "Type", 0, 1, "ByteProperty" }, { "Name", 8, 16, "StrProperty", 2 }, { "amount", 24, 4, "IntProperty" } }).empty());
 	CHECK(SignatureProblem(specs[kOpenUI], true, {}).empty());
 	CHECK(!SignatureProblem(specs[kOpenUI], true, { { "Extra", 0, 4 } }).empty());
 }

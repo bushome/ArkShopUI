@@ -942,10 +942,13 @@ namespace ShopUi
 		std::string name;
 		int offset = 0;
 		int size = 0;
+		std::string property_type;
+		int array_dim = 1;
 
 		bool operator==(const Param& other) const
 		{
-			return name == other.name && offset == other.offset && size == other.size;
+			return name == other.name && offset == other.offset && size == other.size
+				&& property_type == other.property_type && array_dim == other.array_dim;
 		}
 	};
 
@@ -957,6 +960,7 @@ namespace ShopUi
 		std::vector<Param> params;
 	};
 
+	// Layout verified against the ASE mod reflection snapshot from November 29, 2026.
 	constexpr int kStringSize = 16;   // FString
 	constexpr int kIntSize = 4;
 	constexpr int kByteSize = 1;
@@ -970,18 +974,18 @@ namespace ShopUi
 			{ kGetPermissions, Owner::Buff, "ROS_GetPermissions", {} },
 			{ kRefreshTradePlayers, Owner::Buff, "ROS_RefreshTradePlayers", {} },
 			{ kOnPurchaseTry, Owner::Buff, "ROS_OnPurchaseTry",
-				{ { "Type", 0, kByteSize }, { "Name", 8, kStringSize }, { "amount", 24, kIntSize } } },
-			{ kOnRedeemKitTry, Owner::Buff, "ROS_OnRedeemKitTry", { { "KitName", 0, kStringSize } } },
-			{ kOnSellTry, Owner::Buff, "ROS_OnSellTry", { { "Name", 0, kStringSize }, { "amount", 16, kIntSize } } },
-			{ kOnTradeTry, Owner::Buff, "ROS_OnTradeTry", { { "SteamID", 0, kStringSize }, { "Qty", 16, kIntSize } } },
+				{ { "Type", 0, kByteSize, "ByteProperty" }, { "Name", 8, kStringSize, "StrProperty" }, { "amount", 24, kIntSize, "IntProperty" } } },
+			{ kOnRedeemKitTry, Owner::Buff, "ROS_OnRedeemKitTry", { { "KitName", 0, kStringSize, "StrProperty" } } },
+			{ kOnSellTry, Owner::Buff, "ROS_OnSellTry", { { "Name", 0, kStringSize, "StrProperty" }, { "amount", 16, kIntSize, "IntProperty" } } },
+			{ kOnTradeTry, Owner::Buff, "ROS_OnTradeTry", { { "SteamID", 0, kStringSize, "StrProperty" }, { "Qty", 16, kIntSize, "IntProperty" } } },
 			{ kGetShopData, Owner::Singleton, "GetShopData", {} },
 			{ kOpenUIReturn, Owner::Buff, "ROC_OpenUIReturn", {} },
-			{ kGetPointsReturn, Owner::Buff, "ROC_GetPointsReturn", { { "Points", 0, kIntSize } } },
-			{ kGetKitsStashReturn, Owner::Buff, "ROC_GetKitsStashReturn", { { "StashRaw", 0, kStringSize } } },
-			{ kPermissionsReturn, Owner::Buff, "ROC_GetPermissions", { { "Groups", 0, kStringSize } } },
-			{ kRefreshTradePlayersReturn, Owner::Buff, "ROC_RefreshTradePlayersReturn", { { "PlayerData", 0, kStringSize } } },
+			{ kGetPointsReturn, Owner::Buff, "ROC_GetPointsReturn", { { "Points", 0, kIntSize, "IntProperty" } } },
+			{ kGetKitsStashReturn, Owner::Buff, "ROC_GetKitsStashReturn", { { "StashRaw", 0, kStringSize, "StrProperty" } } },
+			{ kPermissionsReturn, Owner::Buff, "ROC_GetPermissions", { { "Groups", 0, kStringSize, "StrProperty" } } },
+			{ kRefreshTradePlayersReturn, Owner::Buff, "ROC_RefreshTradePlayersReturn", { { "PlayerData", 0, kStringSize, "StrProperty" } } },
 			{ kForceUpdateShopData, Owner::Buff, "ForceUpdateShopData", {} },
-			{ kGetShopDataReturn, Owner::Singleton, "GetShopDataReturn", { { "Data", 0, kStringSize } } },
+			{ kGetShopDataReturn, Owner::Singleton, "GetShopDataReturn", { { "Data", 0, kStringSize, "StrProperty" } } },
 		};
 		return specs;
 	}
@@ -993,7 +997,8 @@ namespace ShopUi
 		{
 			if (i != 0)
 				out += ", ";
-			out += params[i].name + " @" + std::to_string(params[i].offset) + " size " + std::to_string(params[i].size);
+			out += params[i].name + " @" + std::to_string(params[i].offset) + " size " + std::to_string(params[i].size)
+				+ " " + params[i].property_type + "[" + std::to_string(params[i].array_dim) + "]";
 		}
 		return out + ")";
 	}
