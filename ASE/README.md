@@ -56,7 +56,7 @@ looks for.
 
 Visual Studio 2026, Release x64. Set `AseApiDir` to an AseApi checkout (`/p:AseApiDir=...` or a
 `Directory.Build.props` above the repo; default `extern\AseApi\`) whose `out_lib\ArkApi.lib` is built, or copy
-`ArkApi.lib` from an [AseApi release](https://github.com/bushome/AseApi/releases). Dependencies come from
+`ArkApi.lib` from an [AseApi release](https://github.com/bushome/AseApi-Aquatica/releases). Dependencies come from
 `vcpkg.json`.
 
 The shared logic has standalone tests:

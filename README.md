@@ -32,7 +32,7 @@ against whichever ArkShop a server runs.
 
 **Status: in use on the author's (IE bushome's) ASA and ASE clusters.** Every feature has been tested in game on ASA: shop window (hotkey and `/shop`), buy item, buy kit, redeem, sell, trade, points, reload, and cross-map and offline trade. The ASE port has been tested on an Aquatica-build ASE cluster: shop window, purchases and cross-map trade.
 
-**Downloads** are on the [Releases](https://github.com/bushome/ArkShopUI/releases) page, one zip per game (`ArkShopUI-ASA-<version>.zip`, `ArkShopUI-ASE-<version>.zip`), built by GitHub Actions against the [AsaApi](https://github.com/bushome/AsaApi) and [AseApi](https://github.com/bushome/AseApi) forks. Copy the zip's `ArkShopUI` folder into `ShooterGame\Binaries\Win64\ArkApi\Plugins`. ArkShop and Permissions must be installed; the shop mod must be on the server and the players' clients.
+**Downloads** are on the [Releases](https://github.com/bushome/ArkShopUI/releases) page, one zip per game (`ArkShopUI-ASA-<version>.zip`, `ArkShopUI-ASE-<version>.zip`), built by GitHub Actions against the [AsaApi](https://github.com/bushome/AsaApi) and [AseApi](https://github.com/bushome/AseApi-Aquatica) forks. Copy the zip's `ArkShopUI` folder into `ShooterGame\Binaries\Win64\ArkApi\Plugins`. ArkShop and Permissions must be installed; the shop mod must be on the server and the players' clients.
 
 Version 1.2 (ASA) adds optional built-in player tracking for cross-map/offline trading without ServerComms
 or PlayerLogin. `PlayerDirectorySource` defaults to `ExternalPlugins`, preserving existing configs.
@@ -45,7 +45,7 @@ reload through `ArkShopUI.Reload` remains supported. See [DLL updates](ASA/READM
 | Folder | Game | Mod | Server API | Player key |
 |---|---|---|---|---|
 | [`ASA`](ASA/README.md) | ARK: Survival Ascended | MX-E Ark Shop UI (CurseForge 942249) | [AsaApi](https://github.com/bushome/AsaApi) (`AsaApiDir`) | EOS ID |
-| [`ASE`](ASE/README.md) | ARK: Survival Evolved (Aquatica build) | Ark Shop UI (Steam Workshop 2693727499) | [AseApi](https://github.com/bushome/AseApi) (`AseApiDir`) | Steam ID |
+| [`ASE`](ASE/README.md) | ARK: Survival Evolved (Aquatica build) | Ark Shop UI (Steam Workshop 2693727499) | [AseApi](https://github.com/bushome/AseApi-Aquatica) (`AseApiDir`) | Steam ID |
 
 ## License
 
