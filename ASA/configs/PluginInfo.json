@@ -2,7 +2,7 @@
   "FullName": "ArkShopUI",
   "Description": "Connects ArkShop to the in-game shop window of the Ark Shop UI mod.",
   "Version": 1.2,
-  "MinApiVersion": 2.1,
+  "MinApiVersion": 2.11,
   "PreventUnloading": true,
   "Dependencies": [
     "ArkShop",

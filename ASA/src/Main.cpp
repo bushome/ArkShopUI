@@ -43,6 +43,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "ArkShopApi.h"
@@ -89,6 +90,11 @@ namespace
 		DWORD64 ufield_next = 0;         // UField.Next                       UField*
 		DWORD64 ffield_next = 0;         // FField.Next                       FField*
 		DWORD64 ffield_name = 0;         // FField.NamePrivate                FName
+		DWORD64 field_class = 0;
+		DWORD64 field_class_name = 0;
+		DWORD64 function_parms_size = 0;
+		DWORD64 bool_mask = 0;
+		DWORD64 bool_byte_offset = 0;
 		DWORD64 property_size = 0;       // FProperty.ElementSize             int32
 		DWORD64 property_flags = 0;      // FProperty.PropertyFlags           uint64
 		DWORD64 property_offset = 0;     // FProperty.Offset_Internal         int32
@@ -109,6 +115,11 @@ namespace
 		g_off.ufield_next = OffsetOf("UField.Next");
 		g_off.ffield_next = OffsetOf("FField.Next");
 		g_off.ffield_name = OffsetOf("FField.NamePrivate");
+		g_off.field_class = OffsetOf("FField.ClassPrivate");
+		g_off.field_class_name = OffsetOf("FFieldClass.Name");
+		g_off.function_parms_size = OffsetOf("UFunction.ParmsSize");
+		g_off.bool_mask = OffsetOf("FBoolProperty.FieldMask");
+		g_off.bool_byte_offset = OffsetOf("FBoolProperty.ByteOffset");
 		g_off.property_size = OffsetOf("FProperty.ElementSize");
 		g_off.property_flags = OffsetOf("FProperty.PropertyFlags");
 		g_off.property_offset = OffsetOf("FProperty.Offset_Internal");
@@ -183,28 +194,51 @@ namespace
 	// The mod, as found on this server
 	// ------------------------------------------------------------------------------------------
 
+	template <typename T>
+	T* ResolveWeak(TWeakObjectPtr<T> ref) { return ref.Get(); }
+
 	struct Binding
 	{
-		UClass* buff_class = nullptr;
-		UClass* singleton_class = nullptr;
-		UFunction* fn[ShopUi::kFnCount] = {};
+		TWeakObjectPtr<UClass> buff_class;
+		TWeakObjectPtr<UClass> singleton_class;
+		TWeakObjectPtr<UFunction> fn[ShopUi::kFnCount];
 		int has_mod_offset = -1;
+		uint8_t has_mod_mask = 0;
+
+		bool HasMod(UObject* buff) const
+		{
+			return has_mod_offset >= 0 && (At<uint8_t>(buff, has_mod_offset) & has_mod_mask) != 0;
+		}
 	};
 
-	// The parameters of a function, or the properties of a class, as the engine describes them.
-	std::vector<ShopUi::Param> ListFields(const void* owner, bool parameters_only)
+	std::string PropertyKind(const void* field)
+	{
+		const auto* type = At<void*>(field, g_off.field_class);
+		return type ? NameAt(type, g_off.field_class_name) : std::string{};
+	}
+
+	// Check the reflected scalar kind before copying arguments into a native parameter block.
+	std::vector<ShopUi::Param> ListFields(UFunction* owner)
 	{
 		std::vector<ShopUi::Param> out;
 		int guard = 0;
 		for (void* field = At<void*>(owner, g_off.struct_properties); field != nullptr && guard < 4096;
 			field = At<void*>(field, g_off.ffield_next), ++guard)
 		{
-			if (parameters_only && (At<std::uint64_t>(field, g_off.property_flags) & kPropertyFlagParm) == 0)
+			if ((At<std::uint64_t>(field, g_off.property_flags) & kPropertyFlagParm) == 0)
 				continue;
 			ShopUi::Param param;
 			param.name = NameAt(field, g_off.ffield_name);
 			param.offset = At<int>(field, g_off.property_offset);
 			param.size = At<int>(field, g_off.property_size);
+			const auto kind = PropertyKind(field);
+			const bool supported = (kind == "StrProperty" && param.size == ShopUi::kStringSize) ||
+				(kind == "IntProperty" && param.size == ShopUi::kIntSize) ||
+				((kind == "ByteProperty" || kind == "EnumProperty") && param.size == ShopUi::kByteSize);
+			const int buffer_size = At<uint16_t>(owner, g_off.function_parms_size);
+			if (!supported || static_cast<FProperty*>(field)->ArrayDimField() != 1 || param.offset < 0 ||
+			    param.offset > buffer_size || param.size > buffer_size - param.offset)
+				param.size = -1;
 			out.push_back(std::move(param));
 		}
 		return out;
@@ -245,33 +279,41 @@ namespace
 				continue;
 			if (ObjectPath(object).find(kModPath) == std::string::npos)
 				continue;
-			(is_buff ? binding->buff_class : binding->singleton_class) = static_cast<UClass*>(object);
+			(is_buff ? binding->buff_class : binding->singleton_class) = GetWeakReference(static_cast<UClass*>(object));
 		}
-		if (binding->buff_class == nullptr || binding->singleton_class == nullptr)
+		auto* buff_class = binding->buff_class.Get();
+		auto* singleton_class = binding->singleton_class.Get();
+		if (!buff_class || !singleton_class)
 			return BindResult::NotLoadedYet;
 
-		const auto buff_functions = ListFunctions(binding->buff_class);
-		const auto singleton_functions = ListFunctions(binding->singleton_class);
+		const auto buff_functions = ListFunctions(buff_class);
+		const auto singleton_functions = ListFunctions(singleton_class);
 		for (const ShopUi::FunctionSpec& spec : ShopUi::FunctionSpecs())
 		{
 			const auto& functions = spec.owner == ShopUi::Owner::Buff ? buff_functions : singleton_functions;
 			const auto found = functions.find(spec.name);
 			const bool exists = found != functions.end();
 			const std::string problem = ShopUi::SignatureProblem(spec, exists,
-				exists ? ListFields(found->second, true) : std::vector<ShopUi::Param>());
+				exists ? ListFields(found->second) : std::vector<ShopUi::Param>());
 			if (!problem.empty())
 				problems.push_back(problem);
 			else
-				binding->fn[spec.id] = found->second;
+				binding->fn[spec.id] = GetWeakReference(found->second);
 		}
 
-		for (const ShopUi::Param& property : ListFields(binding->buff_class, false))
+		if (auto* property = buff_class->FindPropertyByName(FName(kHasModProperty)); property &&
+		    PropertyKind(property) == "BoolProperty" && property->ArrayDimField() == 1)
 		{
-			if (property.name == kHasModProperty && property.size == ShopUi::kByteSize)
-				binding->has_mod_offset = property.offset;
+			const int offset = property->Offset_InternalField() + At<uint8_t>(property, g_off.bool_byte_offset);
+			const auto mask = At<uint8_t>(property, g_off.bool_mask);
+			if (offset >= 0 && offset < buff_class->PropertiesSizeField() && mask != 0)
+			{
+				binding->has_mod_offset = offset;
+				binding->has_mod_mask = mask;
+			}
 		}
 		if (binding->has_mod_offset < 0)
-			problems.push_back(std::string(kHasModProperty) + ": the buff has no one-byte property of that name");
+			problems.push_back(std::string(kHasModProperty) + ": the buff has no compatible boolean property");
 
 		if (!problems.empty())
 			return BindResult::Mismatch;
@@ -294,10 +336,10 @@ namespace
 	};
 	State g_state;
 
-	std::vector<std::unique_ptr<Binding>> g_bindings;   // all kept until unload; the hook may still read an old one
-	std::atomic<const Binding*> g_binding{ nullptr };
+	std::shared_ptr<const Binding> g_binding; // game thread only
 	std::atomic<DWORD> g_game_thread{ 0 };
 	bool g_hook_installed = false;
+	bool g_initialized = false;
 
 	long long g_clock = 0;             // seconds since load, advanced by the timer
 	long long g_next_bind = 5;
@@ -376,19 +418,22 @@ namespace
 
 	void Call(UObject* object, const Binding& binding, Fn fn)
 	{
-		object->ProcessEvent(binding.fn[fn], nullptr);
+		if (auto* function = ResolveWeak(binding.fn[fn]))
+			object->ProcessEvent(function, nullptr);
 	}
 
 	void CallString(UObject* object, const Binding& binding, Fn fn, const FString& value)
 	{
 		StringParms parms{ value };
-		object->ProcessEvent(binding.fn[fn], &parms);
+		if (auto* function = ResolveWeak(binding.fn[fn]))
+			object->ProcessEvent(function, &parms);
 	}
 
 	void CallInt(UObject* object, const Binding& binding, Fn fn, int value)
 	{
 		IntParms parms{ value };
-		object->ProcessEvent(binding.fn[fn], &parms);
+		if (auto* function = ResolveWeak(binding.fn[fn]))
+			object->ProcessEvent(function, &parms);
 	}
 
 	// ------------------------------------------------------------------------------------------
@@ -416,7 +461,7 @@ namespace
 			return nullptr;
 		for (APrimalBuff* buff : character->BuffsField())
 		{
-			if (buff != nullptr && ClassOf(buff) == binding.buff_class)
+			if (buff != nullptr && ClassOf(buff) == ResolveWeak(binding.buff_class))
 				return reinterpret_cast<UObject*>(buff);
 		}
 		return nullptr;
@@ -531,7 +576,10 @@ namespace
 	UObject* FindSingleton(const Binding& binding)
 	{
 		TArray<UObject*> live;
-		Globals::GetObjectsOfClass(binding.singleton_class, live, false, EObjectFlags::RF_ClassDefaultObject,
+		auto* singleton_class = ResolveWeak(binding.singleton_class);
+		if (!singleton_class)
+			return {};
+		Globals::GetObjectsOfClass(singleton_class, live, false, EObjectFlags::RF_ClassDefaultObject,
 			EInternalObjectFlags::Garbage);
 		for (UObject* object : live)
 			if (object != nullptr)
@@ -814,7 +862,7 @@ namespace
 		// Everyone who opened the trade tab meanwhile gets the new list.
 		std::vector<std::string> waiting;
 		waiting.swap(g_waiting_for_list);
-		const Binding* binding = g_binding.load(std::memory_order_acquire);
+		const auto binding = g_binding;
 		if (binding == nullptr)
 			return;
 		for (const std::string& eos_id : waiting)
@@ -1192,13 +1240,14 @@ namespace
 		IssueCommand(player.controller, *line);
 	}
 
+	std::shared_ptr<const Binding> ReadyBinding();
+
 	DECLARE_HOOK(UObject_ProcessEvent, void, UObject*, UFunction*, void*);
 
-	// The busiest function in the engine. For anything but the mod's two classes this costs one
-	// load and two compares.
+	// Leave off-thread calls and events outside the mod's two classes to the engine.
 	void Hook_UObject_ProcessEvent(UObject* _this, UFunction* function, void* parms)
 	{
-		const Binding* binding = g_binding.load(std::memory_order_acquire);
+		const auto binding = ReadyBinding();
 		if (binding == nullptr || _this == nullptr || function == nullptr)
 		{
 			UObject_ProcessEvent_original(_this, function, parms);
@@ -1208,12 +1257,12 @@ namespace
 		const UClass* object_class = ClassOf(_this);
 		int first = 0;
 		int last = -1;
-		if (object_class == binding->buff_class)
+		if (object_class == ResolveWeak(binding->buff_class))
 		{
 			first = ShopUi::kOpenUI;
 			last = ShopUi::kOnTradeTry;
 		}
-		else if (object_class == binding->singleton_class)
+		else if (object_class == ResolveWeak(binding->singleton_class))
 		{
 			first = ShopUi::kGetShopData;
 			last = ShopUi::kGetChunkSize;
@@ -1222,13 +1271,13 @@ namespace
 		int fn = -1;
 		for (int i = first; i <= last; ++i)
 		{
-			if (binding->fn[i] == function)
+			if (ResolveWeak(binding->fn[i]) == function)
 			{
 				fn = i;
 				break;
 			}
 		}
-		if (fn < 0 || !OnGameThread())
+		if (fn < 0)
 		{
 			UObject_ProcessEvent_original(_this, function, parms);
 			return;
@@ -1252,7 +1301,7 @@ namespace
 			return;
 		try
 		{
-			if (object_class == binding->singleton_class)
+			if (object_class == ResolveWeak(binding->singleton_class))
 				HandleSingleton(_this, *binding, fn);
 			else
 				HandleBuff(_this, *binding, incoming);
@@ -1281,7 +1330,16 @@ namespace
 			g_from_worker.Drain();
 			TrackDirectory();
 
-			const Binding* binding = g_binding.load(std::memory_order_acquire);
+			auto binding = g_binding;
+			if (binding && (!ResolveWeak(binding->singleton_class) || !ResolveWeak(binding->buff_class) ||
+			    std::any_of(std::begin(binding->fn), std::end(binding->fn), [](const auto& fn) { return !ResolveWeak(fn); })))
+			{
+				g_binding.reset();
+				binding.reset();
+				g_shop_data_pushed = false;
+				g_bind_tries_left = 24;
+				g_next_bind = g_clock;
+			}
 			if (binding == nullptr)
 			{
 				if (g_bind_tries_left <= 0 || g_clock < g_next_bind)
@@ -1307,10 +1365,9 @@ namespace
 					return;
 				case BindResult::Bound:
 					g_bind_tries_left = 0;
-					g_binding.store(found.get(), std::memory_order_release);
-					g_bindings.push_back(std::move(found));
+					g_binding = std::move(found);
 					Log::GetLog()->info("Shop UI mod found");
-					binding = g_binding.load(std::memory_order_acquire);
+					binding = g_binding;
 					break;
 				}
 			}
@@ -1340,7 +1397,7 @@ namespace
 			return false;
 		}
 		ApplyCrossSettings();
-		const Binding* binding = g_binding.load(std::memory_order_acquire);
+		const auto binding = g_binding;
 		if (binding == nullptr)
 		{
 			// Look for the mod again, in case it was not there the first time.
@@ -1358,7 +1415,7 @@ namespace
 
 	std::string StatusText()
 	{
-		const Binding* binding = g_binding.load(std::memory_order_acquire);
+		const auto binding = g_binding;
 		int players = 0;
 		int with_buff = 0;
 		int with_mod = 0;
@@ -1370,7 +1427,7 @@ namespace
 				if (UObject* buff = BuffOf(controller, *binding))
 				{
 					++with_buff;
-					if (At<bool>(buff, binding->has_mod_offset))
+					if (binding->HasMod(buff))
 						++with_mod;
 				}
 			}
@@ -1441,9 +1498,9 @@ namespace
 	}
 
 	// What the exported functions need before they touch the game.
-	const Binding* ReadyBinding()
+	std::shared_ptr<const Binding> ReadyBinding()
 	{
-		return OnGameThread() ? g_binding.load(std::memory_order_acquire) : nullptr;
+		return OnGameThread() ? g_binding : nullptr;
 	}
 } // namespace
 
@@ -1459,13 +1516,13 @@ extern "C" __declspec(dllexport) bool CanUseMod(const FString& eos_id)
 {
 	try
 	{
-		const Binding* binding = ReadyBinding();
+		const auto binding = ReadyBinding();
 		if (binding == nullptr)
 			return false;
 		const Player player = FindPlayer(eos_id, *binding);
 		if (player.buff == nullptr)
 			return false;
-		return !g_state.settings.require_has_mod || At<bool>(player.buff, binding->has_mod_offset);
+		return !g_state.settings.require_has_mod || binding->HasMod(player.buff);
 	}
 	catch (...)
 	{
@@ -1478,7 +1535,7 @@ extern "C" __declspec(dllexport) bool RequestUI(const FString& eos_id)
 {
 	try
 	{
-		const Binding* binding = ReadyBinding();
+		const auto binding = ReadyBinding();
 		if (binding == nullptr)
 			return false;
 		const Player player = FindPlayer(eos_id, *binding);
@@ -1499,7 +1556,7 @@ extern "C" __declspec(dllexport) bool UpdatePoints(const FString& eos_id, int po
 {
 	try
 	{
-		const Binding* binding = ReadyBinding();
+		const auto binding = ReadyBinding();
 		if (binding == nullptr)
 			return false;
 		const Player player = FindPlayer(eos_id, *binding);
@@ -1521,7 +1578,7 @@ extern "C" __declspec(dllexport) bool PlayerKits(const FString& eos_id, FString 
 {
 	try
 	{
-		const Binding* binding = ReadyBinding();
+		const auto binding = ReadyBinding();
 		if (binding == nullptr)
 			return false;
 		const Player player = FindPlayer(eos_id, *binding);
@@ -1565,6 +1622,8 @@ extern "C" __declspec(dllexport) bool Reload()
 // Called by the server API when the plugin is loaded.
 extern "C" __declspec(dllexport) void Plugin_Init()
 {
+	if (g_initialized)
+		return;
 	Log::Get().Init(PROJECT_NAME);
 
 	RequireSymbols();
@@ -1589,12 +1648,16 @@ extern "C" __declspec(dllexport) void Plugin_Init()
 		reinterpret_cast<LPVOID>(&Hook_UObject_ProcessEvent), &UObject_ProcessEvent_original);
 	if (!g_hook_installed)
 		Log::GetLog()->error("Could not hook {}; the shop window opens but its buttons do nothing", kHookProcessEvent);
+	g_initialized = true;
 }
 
 // Called by the server API when the plugin is unloaded.
 extern "C" __declspec(dllexport) void Plugin_Unload()
 {
-	g_binding.store(nullptr);
+	if (!std::exchange(g_initialized, false))
+		return;
+	g_game_thread.store(0);
+	g_binding.reset();
 	if (g_hook_installed)
 	{
 		AsaApi::GetHooks().DisableHook(kHookProcessEvent, reinterpret_cast<LPVOID>(&Hook_UObject_ProcessEvent));
@@ -1609,5 +1672,4 @@ extern "C" __declspec(dllexport) void Plugin_Unload()
 	AsaApi::GetCommands().RemoveRconCommand(kStatusCommand);
 
 	StopWorker();
-	g_bindings.clear();
 }
