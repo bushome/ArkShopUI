@@ -95,10 +95,38 @@ namespace
 	Offsets g_off;
 	bool g_symbols_ok = true;
 
+	// FindNativeOffset is only exported by newer AseApi builds, so it is looked up at run time: the plugin
+	// then builds and runs on the official API as well. That API reports a missing name as offset 0.
+	using FindNativeOffsetFn = bool (*)(const char*, intptr_t*);
+	FindNativeOffsetFn NativeFinder()
+	{
+		static const FindNativeOffsetFn finder = []() -> FindNativeOffsetFn
+		{
+			HMODULE api = nullptr;
+			const auto anchor = static_cast<LPVOID (*)(const std::string&)>(&GetAddress);
+			if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+					reinterpret_cast<LPCWSTR>(anchor), &api) || api == nullptr)
+				return nullptr;
+			return reinterpret_cast<FindNativeOffsetFn>(reinterpret_cast<void*>(
+				GetProcAddress(api, "?FindNativeOffset@@YA_NPEBDPEA_J@Z")));
+		}();
+		return finder;
+	}
+
 	DWORD64 OffsetOf(const char* name)
 	{
 		intptr_t offset = 0;
-		if (!FindNativeOffset(name, &offset))
+		bool found = false;
+		if (const FindNativeOffsetFn finder = NativeFinder())
+			found = finder(name, &offset);
+		else
+		{
+			// Offset 0 is the vtable in a UObject class (A..., U...), so there it means "not found"; in a plain
+			// struct (F...) the first member really is at 0, e.g. FTribeData.TribeName.
+			offset = static_cast<intptr_t>(GetAddress(nullptr, std::string(name)));
+			found = offset != 0 || name[0] == 'F';
+		}
+		if (!found)
 		{
 			Log::GetLog()->error("Server API has no field {}", name);
 			g_symbols_ok = false;
@@ -138,6 +166,8 @@ namespace
 			kHookProcessEvent,
 			"UObjectBaseUtility.GetPathName(const UObject*,FString&)const",
 			"Global.GetObjectsOfClass",
+			"UFunction.StaticClass",
+			"UClass.StaticClass",
 			"AShooterPlayerController.ServerSendChatMessage_Implementation",
 			"AShooterPlayerController.GetPlayerCharacter",
 			"AShooterPlayerController.GetLinkedPlayerID",
@@ -146,12 +176,36 @@ namespace
 		};
 		for (const char* function : functions)
 		{
-			if (GetAddress(function) == nullptr)
+			// The official API returns the module base, not nullptr, for a name it doesn't know.
+			const LPVOID address = GetAddress(function);
+			if (address == nullptr || address == static_cast<LPVOID>(GetModuleHandleW(nullptr)))
 			{
 				Log::GetLog()->error("Server API has no function {}", function);
 				g_symbols_ok = false;
 			}
 		}
+	}
+
+	// UFunction's and UClass's class objects, from the engine's own static StaticClass functions. Called by
+	// name rather than through the API headers: only some AseApi builds declare these as static functions.
+	UClass* EngineStaticClass(const char* name)
+	{
+		const LPVOID address = GetAddress(name);
+		if (address == nullptr || address == static_cast<LPVOID>(GetModuleHandleW(nullptr)))
+			return nullptr;
+		return reinterpret_cast<UClass* (*)()>(address)();
+	}
+
+	UClass* FunctionClass()
+	{
+		static UClass* const found = EngineStaticClass("UFunction.StaticClass");
+		return found;
+	}
+
+	UClass* ClassClass()
+	{
+		static UClass* const found = EngineStaticClass("UClass.StaticClass");
+		return found;
 	}
 
 	template <typename T>
@@ -205,7 +259,7 @@ namespace
 	{
 		// UE4: properties are UFields in the same Children list as the functions
 		std::vector<ShopUi::Param> out;
-		const UClass* function_class = UFunction::StaticClass();
+		const UClass* function_class = FunctionClass();
 		int guard = 0;
 		for (void* field = At<void*>(owner, g_off.struct_children); field != nullptr && guard < 8192;
 			field = At<void*>(field, g_off.ufield_next), ++guard)
@@ -228,7 +282,7 @@ namespace
 	std::unordered_map<std::string, UFunction*> ListFunctions(const UClass* the_class)
 	{
 		std::unordered_map<std::string, UFunction*> out;
-		const UClass* function_class = UFunction::StaticClass();
+		const UClass* function_class = FunctionClass();
 		int guard = 0;
 		for (void* field = At<void*>(the_class, g_off.struct_children); field != nullptr && guard < 8192;
 			field = At<void*>(field, g_off.ufield_next), ++guard)
@@ -248,7 +302,7 @@ namespace
 		auto binding = std::make_unique<Binding>();
 
 		TArray<UObject*> classes;
-		Globals::GetObjectsOfClass(UClass::StaticClass(), &classes, true, EObjectFlags::RF_NoFlags);
+		Globals::GetObjectsOfClass(ClassClass(), &classes, true, EObjectFlags::RF_NoFlags);
 		for (UObject* object : classes)
 		{
 			if (object == nullptr)
