@@ -41,11 +41,11 @@ namespace ShopUi
 		bool first_snapshot)
 	{
 		if (cross.directory_source != DirectorySource::BuiltIn) return "BuiltIn directory is not selected";
-		if (!db.BeginTransaction()) return db.LastError();
+		ShopDb::Transaction transaction(db);
+		if (!transaction) return db.LastError();
 		const auto fail = [&]()
 		{
 			const std::string error = db.LastError();
-			db.RollbackTransaction();
 			return error.empty() ? std::string("directory transaction failed") : error;
 		};
 		// A uniquely named server takes over its own previous session after restart/hot reload.
@@ -60,7 +60,7 @@ namespace ShopUi
 			for (std::size_t i = start; i < end; ++i)
 			{
 				const TradePlayer& player = players[i];
-				if (!IsEosId(player.id)) { db.RollbackTransaction(); return "invalid EOS id in directory snapshot"; }
+				if (!IsEosId(player.id)) return "invalid EOS id in directory snapshot";
 				if (i != start) sql += ',';
 				sql += "(?,?,?,?,?,?,1,UNIX_TIMESTAMP())";
 				params.insert(params.end(), { player.id, player.name, player.tribe, player.player_id, server, session });
@@ -70,7 +70,7 @@ namespace ShopUi
 				" online=1, last_seen=VALUES(last_seen)";
 			if (!db.ExecParams(sql, params)) return fail();
 		}
-		if (!db.CommitTransaction()) return fail();
+		if (!transaction.Commit()) return fail();
 		return {};
 	}
 }

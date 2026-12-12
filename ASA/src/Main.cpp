@@ -29,9 +29,11 @@
 // ArkShop's exported functions, following the same checks and order as /trade.
 
 #include "API/ARK/Ark.h"
+#include "API/UE/Templates/UnrealTemplate.h"
 #include "Requests.h"
 
 #include <algorithm>
+#include <array>
 #include <cwctype>
 #include <atomic>
 #include <cstdint>
@@ -47,7 +49,7 @@
 #include <vector>
 
 #include "ArkShopApi.h"
-#include "Database.h"
+#include "DbWorker.h"
 #include "PermissionsApi.h"
 #include "PlayerDirectory.h"
 #include "ShopUiLogic.h"
@@ -338,8 +340,13 @@ namespace
 
 	std::shared_ptr<const Binding> g_binding; // game thread only
 	std::atomic<DWORD> g_game_thread{ 0 };
-	bool g_hook_installed = false;
-	bool g_initialized = false;
+
+	struct Registrations
+	{
+		std::array<PluginGuards::Registration, 6> commands_and_callbacks;
+		PluginGuards::HookGuard process_event;
+	};
+	std::unique_ptr<Registrations> g_registrations;
 
 	long long g_clock = 0;             // seconds since load, advanced by the timer
 	long long g_next_bind = 5;
@@ -634,9 +641,9 @@ namespace
 	};
 	CrossCache g_cross;
 
-	std::unique_ptr<ShopDb::DbWorker> g_worker;
-	ShopUi::CrossTradeSettings g_worker_cross;       // settings owned by the running worker
 	ShopDb::GameQueue g_from_worker;                // results back to the game thread, drained by the timer
+	std::unique_ptr<ShopDb::DbWorker> g_worker;
+	ShopUi::CrossTradeSettings g_worker_cross;      // settings owned by the running worker
 	bool g_refresh_in_flight = false;
 	std::vector<std::string> g_waiting_for_list;    // EOS ids that opened the trade tab during a refresh
 	std::string g_last_db_error;
@@ -654,7 +661,9 @@ namespace
 	{
 		std::string key;
 		int argc = 0;
-		if (LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc))
+		const std::unique_ptr<LPWSTR[], decltype(&LocalFree)> argv(
+			CommandLineToArgvW(GetCommandLineW(), &argc), &LocalFree);
+		if (argv)
 		{
 			const std::wstring prefix = L"-serverkey=";
 			for (int i = 0; i < argc && key.empty(); ++i)
@@ -664,7 +673,6 @@ namespace
 				if (lower.rfind(prefix, 0) == 0 && arg.size() > prefix.size())
 					key = FString(arg.substr(prefix.size()).c_str()).ToStringUTF8();
 			}
-			LocalFree(argv);
 		}
 		return key;
 	}
@@ -687,9 +695,9 @@ namespace
 
 	void StopWorker()
 	{
-		if (g_worker)
+		if (g_worker && !g_directory_session.empty())
 		{
-			if (!g_directory_session.empty())
+			PluginGuards::Guarded("ArkShopUI directory shutdown", []
 			{
 				const auto cross = g_worker_cross;
 				const std::string server = g_directory_server, session = g_directory_session;
@@ -698,10 +706,9 @@ namespace
 					if (!ShopUi::ReleaseDirectory(db, cross, server, session))
 						Log::GetLog()->warn("BuiltIn directory could not mark this session offline: {}", db.LastError());
 				});
-			}
-			g_worker->Stop();   // waits for a running query (at most the 5 s timeouts)
-			g_worker.reset();
+			}, [] {});
 		}
+		g_worker.reset(); // Drain the final directory write and join before clearing the replies.
 		g_from_worker.Clear();
 		g_refresh_in_flight = false;
 		g_waiting_for_list.clear();
@@ -746,9 +753,8 @@ namespace
 		config.password = cross.db.password;
 		config.ssl = cross.db.ssl;
 		// No default database: every table is named with its database.
-		g_worker = std::make_unique<ShopDb::DbWorker>(config);
-		g_worker->Start();
 		g_worker_cross = cross;
+		g_worker = std::make_unique<ShopDb::DbWorker>(std::move(config));
 		Log::GetLog()->info("Cross-map trade on: directory {}, {}@{}:{}, offline players {}",
 			ShopUi::DirectorySourceName(cross.directory_source), cross.db.user, cross.db.host, cross.db.port,
 			cross.include_offline ? "within " + std::to_string(cross.offline_days) + " days" : std::string("off"));
@@ -789,7 +795,6 @@ namespace
 		if (g_publish_in_flight || g_clock < g_next_directory_attempt) return;
 		if (g_directory_published_at >= 0 && g_clock - g_directory_published_at < cross.heartbeat_seconds
 			&& ShopUi::SameDirectoryPlayers(players, g_published_directory)) return;
-		g_publish_in_flight = true;
 		g_next_directory_attempt = g_clock + 5;
 		const std::string server = g_directory_server, session = g_directory_session;
 		const bool first = g_directory_published_at < 0;
@@ -797,8 +802,8 @@ namespace
 		{
 			std::string error;
 			try { error = ShopUi::PublishDirectory(db, cross, server, session, players, first); }
-			catch (const std::exception& exception) { db.RollbackTransaction(); error = exception.what(); }
-			catch (...) { db.RollbackTransaction(); error = "unknown directory write error"; }
+			catch (const std::exception& exception) { error = exception.what(); }
+			catch (...) { error = "unknown directory write error"; }
 			g_from_worker.Post([players = std::move(players), error]() mutable
 			{
 				g_publish_in_flight = false;
@@ -816,6 +821,7 @@ namespace
 				}
 			});
 		});
+		g_publish_in_flight = true;
 	}
 
 	std::vector<ShopUi::TradePlayer> RowsToPlayers(const std::vector<ShopDb::DbRow>& rows)
@@ -878,7 +884,6 @@ namespace
 	{
 		if (!g_worker || g_refresh_in_flight)
 			return;
-		g_refresh_in_flight = true;
 		const ShopUi::CrossTradeSettings cross = g_state.settings.cross;
 		g_worker->Post([cross](ShopDb::Db& db)
 		{
@@ -929,6 +934,7 @@ namespace
 				OnCrossRefreshed(std::move(result), error);
 			});
 		});
+		g_refresh_in_flight = true;
 	}
 
 	// The cluster key of this server for the trade log: -ServerKey= from the launch line, otherwise the
@@ -1102,12 +1108,9 @@ namespace
 			Log::GetLog()->info("Action: {}", line);
 
 		FString message = ToFString(line);
-		const long double last_chat = controller->LastChatMessageTimeField();
-		controller->LastChatMessageTimeField() = 0;
-		g_issuing = true;
+		const TGuardValue<long double> chat_time(controller->LastChatMessageTimeField(), 0.0L);
+		const TGuardValue<bool> issuing(g_issuing, true);
 		controller->ServerSendChatMessage_Implementation(&message, EChatSendMode::GlobalChat, 0);
-		g_issuing = false;
-		controller->LastChatMessageTimeField() = last_chat;
 	}
 
 	// Runs for every chat line after the chat commands were tried. A line this plugin issued that
@@ -1115,13 +1118,16 @@ namespace
 	// must not go out as chat.
 	bool OnChatMessage(AShooterPlayerController*, FString* message, int, int, bool, bool command_executed)
 	{
-		if (!g_issuing || command_executed)
+		if (!OnGameThread() || !g_issuing || command_executed)
 			return false;
 		if (!g_warned_unhandled)
 		{
 			g_warned_unhandled = true;
-			Log::GetLog()->warn("No chat command took \"{}\". Is ArkShop running? Shop actions do nothing until it is.",
-				message != nullptr ? message->ToStringUTF8() : std::string());
+			PluginGuards::Guarded("ArkShopUI chat callback", [&]
+			{
+				Log::GetLog()->warn("No chat command took \"{}\". Is ArkShop running? Shop actions do nothing until it is.",
+					message != nullptr ? message->ToStringUTF8() : std::string());
+			}, [] {});
 		}
 		return true;
 	}
@@ -1254,66 +1260,42 @@ namespace
 			return;
 		}
 
-		const UClass* object_class = ClassOf(_this);
-		int first = 0;
-		int last = -1;
-		if (object_class == ResolveWeak(binding->buff_class))
+		// Read the mod's parameters before its original ProcessEvent handler runs.
+		const UClass* object_class = nullptr;
+		const auto incoming = PluginGuards::Guarded("ArkShopUI reading ProcessEvent", [&]() -> std::optional<Incoming>
 		{
-			first = ShopUi::kOpenUI;
-			last = ShopUi::kOnTradeTry;
-		}
-		else if (object_class == ResolveWeak(binding->singleton_class))
-		{
-			first = ShopUi::kGetShopData;
-			last = ShopUi::kGetChunkSize;
-		}
-
-		int fn = -1;
-		for (int i = first; i <= last; ++i)
-		{
-			if (ResolveWeak(binding->fn[i]) == function)
+			object_class = ClassOf(_this);
+			int first = 0;
+			int last = -1;
+			if (object_class == ResolveWeak(binding->buff_class))
 			{
-				fn = i;
-				break;
+				first = ShopUi::kOpenUI;
+				last = ShopUi::kOnTradeTry;
 			}
-		}
-		if (fn < 0)
-		{
-			UObject_ProcessEvent_original(_this, function, parms);
-			return;
-		}
-
-		// The values are copied first; the mod's own handling of the call then runs as usual.
-		Incoming incoming;
-		bool readable = true;
-		try
-		{
-			incoming = ReadIncoming(fn, parms);
-		}
-		catch (...)
-		{
-			readable = false;
-		}
+			else if (object_class == ResolveWeak(binding->singleton_class))
+			{
+				first = ShopUi::kGetShopData;
+				last = ShopUi::kGetChunkSize;
+			}
+			for (int i = first; i <= last; ++i)
+			{
+				if (ResolveWeak(binding->fn[i]) == function)
+					return ReadIncoming(i, parms);
+			}
+			return std::nullopt;
+		}, []() -> std::optional<Incoming> { return std::nullopt; });
 
 		UObject_ProcessEvent_original(_this, function, parms);
 
-		if (!readable)
+		if (!incoming)
 			return;
-		try
+		PluginGuards::Guarded("ArkShopUI handling ProcessEvent", [&]
 		{
 			if (object_class == ResolveWeak(binding->singleton_class))
-				HandleSingleton(_this, *binding, fn);
+				HandleSingleton(_this, *binding, incoming->fn);
 			else
-				HandleBuff(_this, *binding, incoming);
-		}
-		catch (const std::exception& exception)
-		{
-			Log::GetLog()->error("Handling {} failed: {}", ShopUi::FunctionSpecs()[fn].name, exception.what());
-		}
-		catch (...)
-		{
-			Log::GetLog()->error("Handling {} failed", ShopUi::FunctionSpecs()[fn].name);
-		}
+				HandleBuff(_this, *binding, *incoming);
+		}, [] {});
 	}
 
 	// ------------------------------------------------------------------------------------------
@@ -1322,7 +1304,7 @@ namespace
 
 	void OnTimer()
 	{
-		try
+		PluginGuards::Guarded("ArkShopUI timer", []
 		{
 			if (g_game_thread.load(std::memory_order_relaxed) == 0)
 				g_game_thread.store(GetCurrentThreadId());
@@ -1375,11 +1357,7 @@ namespace
 			// The singleton appears shortly after the map has loaded; it gets the shop data once.
 			if (!g_shop_data_pushed && PushToMod(*binding, false))
 				Log::GetLog()->info("Shop data given to the mod ({} characters)", g_state.shop_data.size());
-		}
-		catch (const std::exception& exception)
-		{
-			Log::GetLog()->error("Timer: {}", exception.what());
-		}
+		}, [] {});
 	}
 
 	// ------------------------------------------------------------------------------------------
@@ -1434,7 +1412,8 @@ namespace
 			return true;
 		});
 		const ShopUi::Commands& commands = g_state.commands;
-		return std::string(PROJECT_NAME ": hook ") + (g_hook_installed ? "installed" : "NOT installed")
+		const bool hook_installed = g_registrations && g_registrations->process_event.Installed();
+		return std::string(PROJECT_NAME ": hook ") + (hook_installed ? "installed" : "NOT installed")
 			+ ", mod " + (binding != nullptr ? "found" : "not found")
 			+ ", shop data " + std::to_string(g_state.shop_data.size()) + " characters "
 			+ (g_shop_data_pushed ? "(sent)" : "(not sent)")
@@ -1483,24 +1462,62 @@ namespace
 
 	void OnConsole(APlayerController* player_controller, FString* command, bool /*write_to_log*/)
 	{
-		auto* shooter_controller = static_cast<AShooterPlayerController*>(player_controller);
-		if (shooter_controller == nullptr || !shooter_controller->bIsAdmin()())
-			return;
-		const std::string reply = Run(command);
-		if (!reply.empty())
-			AsaApi::GetApiUtils().SendServerMessage(shooter_controller, FColorList::Green, "{}", reply);
+		PluginGuards::Guarded("ArkShopUI console command", [&]
+		{
+			auto* shooter_controller = static_cast<AShooterPlayerController*>(player_controller);
+			if (shooter_controller == nullptr || !shooter_controller->bIsAdmin()())
+				return;
+			const std::string reply = Run(command);
+			if (!reply.empty())
+				AsaApi::GetApiUtils().SendServerMessage(shooter_controller, FColorList::Green, "{}", reply);
+		}, [] {});
 	}
 
 	void OnRcon(RCONClientConnection* rcon_connection, RCONPacket* rcon_packet, UWorld* /*world*/)
 	{
-		FString reply(AsaApi::Tools::Utf8Decode(Run(&rcon_packet->Body)));
-		rcon_connection->SendMessageW(rcon_packet->Id, 0, &reply);
+		PluginGuards::Guarded("ArkShopUI RCON command", [&]
+		{
+			FString reply(AsaApi::Tools::Utf8Decode(Run(&rcon_packet->Body)));
+			rcon_connection->SendMessageW(rcon_packet->Id, 0, &reply);
+		}, [] {});
 	}
 
 	// What the exported functions need before they touch the game.
 	std::shared_ptr<const Binding> ReadyBinding()
 	{
 		return OnGameThread() ? g_binding : nullptr;
+	}
+
+	void StartRuntime()
+	{
+		std::string error;
+		if (!LoadState(error))
+			Log::GetLog()->error("Config not loaded, the shop window stays empty until {} succeeds: {}", kReloadCommand, error);
+		else
+			ApplyCrossSettings();
+
+		g_bind_tries_left = 24; // Every 5 seconds for the first two minutes after the map has loaded.
+		auto registrations = std::make_unique<Registrations>();
+		registrations->commands_and_callbacks = {
+			PluginGuards::ConsoleCommand(kReloadCommand, &OnConsole),
+			PluginGuards::RconCommand(kReloadCommand, &OnRcon),
+			PluginGuards::ConsoleCommand(kStatusCommand, &OnConsole),
+			PluginGuards::RconCommand(kStatusCommand, &OnRcon),
+			PluginGuards::ChatMessageCallback(kChatCallbackId, &OnChatMessage),
+			PluginGuards::TimerCallback(kTimerId, &OnTimer)
+		};
+		// Install the required hook last. A failure rolls back the local registrations.
+		registrations->process_event = PluginGuards::HookGuard(
+			kHookProcessEvent, &Hook_UObject_ProcessEvent, &UObject_ProcessEvent_original);
+		g_registrations = std::move(registrations);
+	}
+
+	void StopRuntime()
+	{
+		g_game_thread.store(0);
+		g_registrations.reset();
+		g_binding.reset();
+		StopWorker();
 	}
 } // namespace
 
@@ -1622,54 +1639,19 @@ extern "C" __declspec(dllexport) bool Reload()
 // Called by the server API when the plugin is loaded.
 extern "C" __declspec(dllexport) void Plugin_Init()
 {
-	if (g_initialized)
+	if (g_registrations)
 		return;
 	Log::Get().Init(PROJECT_NAME);
 
-	RequireSymbols();
-
-	std::string error;
-	if (!LoadState(error))
-		Log::GetLog()->error("Config not loaded, the shop window stays empty until {} succeeds: {}", kReloadCommand, error);
-	else
-		ApplyCrossSettings();
-
-	g_bind_tries_left = 24;   // every 5 seconds for the first two minutes after the map has loaded
-
-	AsaApi::GetCommands().AddConsoleCommand(kReloadCommand, &OnConsole);
-	AsaApi::GetCommands().AddRconCommand(kReloadCommand, &OnRcon);
-	AsaApi::GetCommands().AddConsoleCommand(kStatusCommand, &OnConsole);
-	AsaApi::GetCommands().AddRconCommand(kStatusCommand, &OnRcon);
-	AsaApi::GetCommands().AddOnChatMessageCallback(kChatCallbackId, &OnChatMessage);
-	AsaApi::GetCommands().AddOnTimerCallback(kTimerId, &OnTimer);
-
-	// Last, so nothing can call into a half-initialised plugin.
-	g_hook_installed = AsaApi::GetHooks().SetHook(kHookProcessEvent,
-		reinterpret_cast<LPVOID>(&Hook_UObject_ProcessEvent), &UObject_ProcessEvent_original);
-	if (!g_hook_installed)
-		Log::GetLog()->error("Could not hook {}; the shop window opens but its buttons do nothing", kHookProcessEvent);
-	g_initialized = true;
+	PluginGuards::Guarded("ArkShopUI startup", []
+	{
+		RequireSymbols();
+		StartRuntime();
+	}, &StopRuntime);
 }
 
 // Called by the server API when the plugin is unloaded.
 extern "C" __declspec(dllexport) void Plugin_Unload()
 {
-	if (!std::exchange(g_initialized, false))
-		return;
-	g_game_thread.store(0);
-	g_binding.reset();
-	if (g_hook_installed)
-	{
-		AsaApi::GetHooks().DisableHook(kHookProcessEvent, reinterpret_cast<LPVOID>(&Hook_UObject_ProcessEvent));
-		g_hook_installed = false;
-	}
-
-	AsaApi::GetCommands().RemoveOnTimerCallback(kTimerId);
-	AsaApi::GetCommands().RemoveOnChatMessageCallback(kChatCallbackId);
-	AsaApi::GetCommands().RemoveConsoleCommand(kReloadCommand);
-	AsaApi::GetCommands().RemoveRconCommand(kReloadCommand);
-	AsaApi::GetCommands().RemoveConsoleCommand(kStatusCommand);
-	AsaApi::GetCommands().RemoveRconCommand(kStatusCommand);
-
-	StopWorker();
+	StopRuntime();
 }
