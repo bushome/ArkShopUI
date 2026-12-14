@@ -40,12 +40,14 @@
 #include <cwctype>
 #include <atomic>
 #include <cstdint>
+#include <cstring>
 #include <fstream>
 #include <memory>
 #include <optional>
 #include <random>
 #include <shellapi.h>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -98,6 +100,61 @@ namespace
 	Offsets g_off;
 	bool g_symbols_ok = true;
 
+	// On the official AseApi a name the API doesn't know comes back as offset 0 or as the module base, so
+	// lookups there are only trusted on the server build they were verified against:
+	// ShooterGameServer.exe build 21241282, PDB GUID 1ea687d3-de66-46b6-9539-7c3a51eb5a46, age 1.
+	constexpr GUID kVerifiedPdbGuid = { 0x1ea687d3, 0xde66, 0x46b6, { 0x95, 0x39, 0x7c, 0x3a, 0x51, 0xeb, 0x5a, 0x46 } };
+	constexpr DWORD kVerifiedPdbAge = 1;
+
+	// Struct fields used through the API headers, with their offsets in that build (read from its PDB).
+	// A struct's first member really is at 0, so these are checked against exact values.
+	constexpr std::pair<std::string_view, intptr_t> kVerifiedStructOffsets[] = {
+		{ "FTribeData.TribeName", 0 },
+		{ "FTribeData.TribeID", 28 },
+		{ "FTribeData.MembersPlayerDataID", 48 },
+	};
+
+	// True when the running server is the verified build: compares the PDB GUID and age in the exe's
+	// CodeView debug record (mapped with the image) with the values above.
+	bool OnVerifiedServerBuild()
+	{
+		const auto base = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
+		const auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+		if (base == nullptr || dos->e_magic != IMAGE_DOS_SIGNATURE)
+			return false;
+		const auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+		if (nt->Signature != IMAGE_NT_SIGNATURE)
+			return false;
+		const IMAGE_DATA_DIRECTORY& debug = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG];
+		if (debug.VirtualAddress == 0)
+			return false;
+		const auto entries = reinterpret_cast<const IMAGE_DEBUG_DIRECTORY*>(base + debug.VirtualAddress);
+		const DWORD count = debug.Size / sizeof(IMAGE_DEBUG_DIRECTORY);
+		for (DWORD i = 0; i < count; ++i)
+		{
+			const IMAGE_DEBUG_DIRECTORY& entry = entries[i];
+			if (entry.Type != IMAGE_DEBUG_TYPE_CODEVIEW || entry.AddressOfRawData == 0 || entry.SizeOfData < 24)
+				continue;
+			const BYTE* record = base + entry.AddressOfRawData;
+			if (std::memcmp(record, "RSDS", 4) != 0)
+				continue;
+			GUID guid;
+			DWORD age = 0;
+			std::memcpy(&guid, record + 4, sizeof(guid));
+			std::memcpy(&age, record + 20, sizeof(age));
+			return std::memcmp(&guid, &kVerifiedPdbGuid, sizeof(guid)) == 0 && age == kVerifiedPdbAge;
+		}
+		return false;
+	}
+
+	std::optional<intptr_t> VerifiedStructOffset(std::string_view name)
+	{
+		for (const auto& [field, offset] : kVerifiedStructOffsets)
+			if (field == name)
+				return offset;
+		return std::nullopt;
+	}
+
 	// FindNativeOffset is only exported by newer AseApi builds, so it is looked up at run time: the plugin
 	// then builds and runs on the official API as well. That API reports a missing name as offset 0.
 	using FindNativeOffsetFn = bool (*)(const char*, intptr_t*);
@@ -124,10 +181,17 @@ namespace
 			found = finder(name, &offset);
 		else
 		{
-			// Offset 0 is the vtable in a UObject class (A..., U...), so there it means "not found"; in a plain
-			// struct (F...) the first member really is at 0, e.g. FTribeData.TribeName.
+			// Official API (only reached on the verified build, see RequireSymbols). In a UObject class
+			// (A..., U...) offset 0 is the vtable, so 0 always means missing there. A struct field (F...) must
+			// match its exact offset from the verified build; one that isn't listed is refused.
 			offset = static_cast<intptr_t>(GetAddress(nullptr, std::string(name)));
-			found = offset != 0 || name[0] == 'F';
+			if (name[0] == 'F')
+			{
+				const std::optional<intptr_t> expected = VerifiedStructOffset(name);
+				found = expected.has_value() && offset == *expected;
+			}
+			else
+				found = offset != 0;
 		}
 		if (!found)
 		{
@@ -142,6 +206,14 @@ namespace
 	// and the plugin stays off instead of reading the wrong memory later.
 	void RequireSymbols()
 	{
+		if (NativeFinder() == nullptr && !OnVerifiedServerBuild())
+		{
+			Log::GetLog()->error("ArkShopUI: on the official AseApi this plugin only runs on ShooterGameServer build 21241282 "
+				"(the build its lookups were verified against). Use AseApi-Aquatica for other builds.");
+			g_symbols_ok = false;
+			return;
+		}
+
 		g_off.object_class = OffsetOf("UObjectBase.Class");
 		g_off.object_name = OffsetOf("UObjectBase.Name");
 		g_off.struct_children = OffsetOf("UStruct.Children");
