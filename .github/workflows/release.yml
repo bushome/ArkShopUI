@@ -1,9 +1,9 @@
 name: Release
 
 # Builds ArkShopUI for ASA (against the AsaApi fork) and ASE (against the
-# AseApi fork) and publishes one zip per game. The API headers come from the
-# fork's tag and the import library from that tag's release, so the API itself
-# isn't rebuilt here.
+# AseApi fork) and publishes one zip per game. ASA: headers from the AsaApi tag,
+# AsaApi.lib from that tag's release (built here if the release has none).
+# ASE: AseApi-Aquatica main, which carries out_lib\ArkApi.lib.
 # Tag ASA-v<version> or ASE-v<version> (matching that folder's
 # configs/PluginInfo.json) to publish that game's release; "Run workflow" on
 # the Actions tab builds both zips without publishing.
@@ -20,7 +20,7 @@ env:
   ASAAPI_REPO: bushome/AsaApi
   ASAAPI_TAG: v2.11-bb.2
   ASEAPI_REPO: bushome/AseApi-Aquatica
-  ASEAPI_TAG: v3.56-bb.2
+  ASEAPI_TAG: main
   VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\vcpkg-cache
 
 jobs:
@@ -55,8 +55,10 @@ jobs:
         id: info
         run: |
           $game = '${{ matrix.game }}'
-          $info = Get-Content "src/$game/configs/PluginInfo.json" -Raw | ConvertFrom-Json
-          $version = "$($info.Version)"
+          # Read the version as written: ConvertFrom-Json would turn 1.0 into 1.
+          $json = Get-Content "src/$game/configs/PluginInfo.json" -Raw
+          if ($json -notmatch '"Version"\s*:\s*"?([0-9][0-9.]*)') { throw "No Version in $game/configs/PluginInfo.json" }
+          $version = $Matches[1]
           if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "$game-v$version") {
             throw "Tag $env:GITHUB_REF_NAME does not match $game/configs/PluginInfo.json Version $version (expected $game-v$version)"
           }
@@ -72,8 +74,19 @@ jobs:
           if ($game -eq 'ASA') { $repo = $env:ASAAPI_REPO; $tag = $env:ASAAPI_TAG; $lib = 'AsaApi.lib'; $prop = 'AsaApiDir' }
           else                 { $repo = $env:ASEAPI_REPO; $tag = $env:ASEAPI_TAG; $lib = 'ArkApi.lib'; $prop = 'AseApiDir' }
           git clone --quiet --depth 1 --branch $tag "https://github.com/$repo.git" api
+          if ($LASTEXITCODE -ne 0) { throw "Couldn't clone $repo at $tag" }
           New-Item -ItemType Directory -Force api/out_lib | Out-Null
-          gh release download $tag --repo $repo --pattern $lib --dir api/out_lib --clobber
+          $buildApi = 'false'
+          if (-not (Test-Path "api/out_lib/$lib")) {
+            gh release download $tag --repo $repo --pattern $lib --dir api/out_lib --clobber
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path "api/out_lib/$lib")) {
+              if ($game -ne 'ASA') { throw "$lib is neither in $repo at $tag nor in its release" }
+              Write-Host "No $lib in the $tag release; it will be built from the source."
+              $buildApi = 'true'
+            }
+            $global:LASTEXITCODE = 0
+          }
+          "build_api=$buildApi" >> $env:GITHUB_OUTPUT
           "prop=$prop" >> $env:GITHUB_OUTPUT
           # The project only adds a trailing slash to its own default, not to a value passed on the
           # command line, so pass one here. A forward slash, because "\" before the closing quote
@@ -96,6 +109,10 @@ jobs:
 
       - uses: microsoft/setup-msbuild@v3
         if: steps.run.outputs.build == 'true'
+
+      - name: Build AsaApi.lib (only when the API release has none)
+        if: steps.run.outputs.build == 'true' && steps.api.outputs.build_api == 'true'
+        run: msbuild api/AsaApi.sln /m /p:Configuration=Release /p:Platform=x64
 
       - name: Build
         if: steps.run.outputs.build == 'true'
