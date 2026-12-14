@@ -5,13 +5,19 @@ name: Release
 # AsaApi.lib from that tag's release (built here if the release has none).
 # ASE: AseApi-Aquatica main, which carries out_lib\ArkApi.lib.
 # Tag ASA-v<version> or ASE-v<version> (matching that folder's
-# configs/PluginInfo.json) to publish that game's release; "Run workflow" on
-# the Actions tab builds both zips without publishing.
+# configs/PluginInfo.json) to publish that game's release. "Run workflow" on
+# the Actions tab builds the chosen game and creates a draft release for
+# <game>-v<version> (published, and the tag created, when you publish it).
 
 on:
   push:
     tags: [ "ASA-v*", "ASE-v*" ]
   workflow_dispatch:
+    inputs:
+      game:
+        description: Game to build as a draft release
+        type: choice
+        options: [ ASA, ASE ]
 
 permissions:
   contents: write
@@ -39,7 +45,8 @@ jobs:
         id: run
         run: |
           $game = '${{ matrix.game }}'
-          if ($env:GITHUB_REF_TYPE -eq 'tag' -and -not $env:GITHUB_REF_NAME.StartsWith("$game-v")) {
+          $wanted = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.StartsWith("$game-v") } else { '${{ inputs.game }}' -eq $game }
+          if (-not $wanted) {
             "build=false" >> $env:GITHUB_OUTPUT
           } else {
             "build=true" >> $env:GITHUB_OUTPUT
@@ -130,16 +137,14 @@ jobs:
           Compress-Archive -Path $stage -DestinationPath $zip
           "zip=$zip" >> $env:GITHUB_OUTPUT
 
-      - uses: actions/upload-artifact@v6
-        if: steps.run.outputs.build == 'true'
-        with:
-          name: ArkShopUI-${{ matrix.game }}
-          path: ${{ steps.package.outputs.zip }}
 
-      - name: Release
-        if: steps.run.outputs.build == 'true' && github.ref_type == 'tag'
+      - name: Release (draft when run by hand)
+        if: steps.run.outputs.build == 'true'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ matrix.game }}-v${{ steps.info.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          draft: ${{ github.ref_type != 'tag' }}
           name: ArkShopUI ${{ matrix.game }} ${{ steps.info.outputs.version }}
           body: |
             ArkShopUI ${{ steps.info.outputs.version }} for ${{ matrix.game == 'ASA' && 'ARK: Survival Ascended, built against AsaApi' || 'ARK: Survival Evolved (Aquatica build), built against AseApi' }} ${{ matrix.game == 'ASA' && env.ASAAPI_TAG || env.ASEAPI_TAG }}.
