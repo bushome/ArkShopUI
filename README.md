@@ -55,3 +55,5 @@ The plugin is MIT licensed (`LICENSE`). It links MariaDB Connector/C, which is L
 
 Developed with AI assistance (Claude Opus 5.5). Every change was reviewed and tested on a dedicated test server
 before going live.
+
+Coding conventions and the review and testing process: [bushome/standards](https://github.com/bushome/standards).
