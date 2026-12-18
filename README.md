@@ -51,6 +51,14 @@ reload through `ArkShopUI.Reload` remains supported. See [DLL updates](ASA/READM
 
 The plugin is MIT licensed (`LICENSE`). It links MariaDB Connector/C, which is LGPL 2.1 (`LICENSE-LGPL-2.1.txt`); `THIRD-PARTY-NOTICES.md` lists every bundled library and its licence.
 
+## ASA 1.3 release
+
+[ASA v1.3 release entry](https://github.com/bushome/ArkShopUI/releases/tag/v1.3) — built locally against [AsaApi 3.0](https://github.com/bushome/AsaApi/releases/tag/v3.0). The ASA ZIP is pending attachment to the release entry. The ASE build is a separate development effort.
+
+- Coordinated ASA build/version update; no new plugin gameplay features are introduced by the version bump. Existing configs and databases should be retained.
+- AsaApi's fork release is 3.0, but the plugin-facing API compatibility value remains 2.11. The plugin's existing minimum API requirement has not been raised by this version bump.
+- The ASE version and its release cycle are separate from this ASA rebuild.
+
 ## Development
 
 Developed with AI assistance (Claude Opus 5.5). Every change was reviewed and tested on a dedicated test server
