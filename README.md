@@ -53,11 +53,12 @@ The plugin is MIT licensed (`LICENSE`). It links MariaDB Connector/C, which is L
 
 ## ASA 1.3 release
 
-[ASA v1.3 release entry](https://github.com/bushome/ArkShopUI/releases/tag/v1.3) — built locally against [AsaApi 3.0](https://github.com/bushome/AsaApi/releases/tag/v3.0). The ASA ZIP is pending attachment to the release entry. The ASE build is a separate development effort.
+[Download ASA v1.3](https://github.com/bushome/ArkShopUI/releases/tag/v1.3) — rebuilt against [AsaApi 3.0](https://github.com/bushome/AsaApi/releases/tag/v3.0). The published ASA ZIP matches the local archive by SHA-256; the packaged DLL reports file version `1.3.0.0`, product version `1.3`, and `PluginInfo.json` reports `1.3`. The ASE build remains a separate development effort.
 
 - Coordinated ASA build/version update; no new plugin gameplay features are introduced by the version bump. Existing configs and databases should be retained.
 - AsaApi's fork release is 3.0, but the plugin-facing API compatibility value remains 2.11. The plugin's existing minimum API requirement has not been raised by this version bump.
 - The ASE version and its release cycle are separate from this ASA rebuild.
+- Package integrity/version validation is not a substitute for individual live-server regression testing of the rebuilt plugin.
 
 ## Development
 
