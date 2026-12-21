@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -345,8 +346,21 @@ namespace ShopUi
 		return commands;
 	}
 
+	// True when a kit has no Items, Dinos or Commands. ArkShop refuses to sell or redeem such a kit
+	// (ConfigError), so the shop doesn't offer it. Same test as ArkShop's own.
+	inline bool KitGivesNothing(const nlohmann::json& kit)
+	{
+		const auto has_entries = [&](const char* key)
+		{
+			const auto found = kit.find(key);
+			return found != kit.end() && found->is_array() && !found->empty();
+		};
+		return kit.is_object() && !has_entries("Items") && !has_entries("Dinos") && !has_entries("Commands");
+	}
+
 	// The one string the mod's shop is built from: ArkShop's Kits, ShopItems and SellItems sections
-	// unchanged, plus the UI settings under "Config". Compact, keys in alphabetical order.
+	// unchanged except that kits giving nothing are left out, plus the UI settings under "Config".
+	// Compact, keys in alphabetical order.
 	inline std::string BuildShopData(const nlohmann::json& arkshop_config, const nlohmann::json& ui_config)
 	{
 		const auto section = [&](const char* key)
@@ -361,7 +375,10 @@ namespace ShopUi
 		};
 		nlohmann::json data = nlohmann::json::object();
 		data["Config"] = ui_config.is_object() ? ui_config : nlohmann::json(nlohmann::json::object());
-		data["Kits"] = section("Kits");
+		nlohmann::json kits = section("Kits");
+		for (auto iter = kits.begin(); iter != kits.end();)
+			iter = KitGivesNothing(*iter) ? kits.erase(iter) : std::next(iter);
+		data["Kits"] = std::move(kits);
 		data["SellItems"] = section("SellItems");
 		data["ShopItems"] = section("ShopItems");
 		return data.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);

@@ -157,7 +157,7 @@ static void TestShopData()
 	const nlohmann::json arkshop = Json(R"({
 		"General": { "Secret": "not sent" },
 		"ShopItems": { "b": { "Price": 2, "Type": "item" }, "a": { "Price": 352.7 } },
-		"Kits": { "starter": { "DefaultAmount": 2, "Description": "Starter kit" } },
+		"Kits": { "starter": { "DefaultAmount": 2, "Description": "Starter kit", "Items": [ { "Amount": 1 } ] }, "empty": { "DefaultAmount": 1, "Items": [], "Commands": [] } },
 		"SellItems": { "s": { "Amount": 1 } },
 		"Messages": { "ShopCmd": "/shop" }
 	})");
@@ -165,17 +165,24 @@ static void TestShopData()
 	const std::string data = BuildShopData(arkshop, settings.ui_config);
 	CHECK(data ==
 		R"({"Config":{"GetChunkSize":20000,"UiKey":"F3"},)"
-		R"("Kits":{"starter":{"DefaultAmount":2,"Description":"Starter kit"}},)"
+		R"("Kits":{"starter":{"DefaultAmount":2,"Description":"Starter kit","Items":[{"Amount":1}]}},)"
 		R"("SellItems":{"s":{"Amount":1}},)"
 		R"("ShopItems":{"a":{"Price":352.7},"b":{"Price":2,"Type":"item"}}})");
 	CHECK(data.find("Secret") == std::string::npos);
 	CHECK(data.find("Plugin") == std::string::npos);
+
+	// A kit that gives nothing is left out; one with Items, Dinos or Commands stays.
+	CHECK(data.find("empty") == std::string::npos);
+	CHECK(KitGivesNothing(Json(R"({ "DefaultAmount": 1 })")));
+	CHECK(!KitGivesNothing(Json(R"({ "Dinos": [ {} ] })")));
+	CHECK(!KitGivesNothing(Json(R"({ "Commands": [ "x" ] })")));
 
 	// Missing or malformed sections become empty objects; broken text does not throw.
 	CHECK(BuildShopData(Json(R"({ "Kits": [] })"), nlohmann::json::object())
 		== R"({"Config":{},"Kits":{},"SellItems":{},"ShopItems":{}})");
 	nlohmann::json broken = nlohmann::json::object();
 	broken["Kits"]["k"]["Description"] = std::string("bad \xFF byte");
+	broken["Kits"]["k"]["Commands"] = nlohmann::json::array({ "cheat say hi" });
 	CHECK(!BuildShopData(broken, nlohmann::json::object()).empty());
 }
 
