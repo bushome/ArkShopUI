@@ -42,6 +42,11 @@ BuiltIn requires its own shared tracking table; see [ASA setup](ASA/README.md#in
 a shared-hook stack overflow; the plugin sets `PreventUnloading` as containment. Configuration
 reload through `ArkShopUI.Reload` remains supported. See [DLL updates](ASA/README.md#dll-updates-and-unloading).
 
+**Last maintenance release before the server API's fmt/spdlog update.** Version 1.4 works on every API version and
+fork that uses the old spdlog 0.16 / fmt 4.1, and stays available under Releases. The updated API is planned to keep
+loading plugins built for the old one. Once the next version of this plugin is out, 1.4 is marked as deprecated and
+gets no more patches.
+
 | Folder | Game | Mod | Server API | Player key |
 |---|---|---|---|---|
 | [`ASA`](ASA/README.md) | ARK: Survival Ascended | MX-E Ark Shop UI (CurseForge 942249) | [AsaApi](https://github.com/bushome/AsaApi) (`AsaApiDir`) | EOS ID |
