@@ -24,9 +24,9 @@ permissions:
 
 env:
   ASAAPI_REPO: bushome/AsaApi
-  ASAAPI_TAG: v2.11-bb.2
+  ASAAPI_TAG: v3.3
   ASEAPI_REPO: bushome/AseApi-Aquatica
-  ASEAPI_TAG: main
+  ASEAPI_TAG: v3.56-bb.4
   VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\vcpkg-cache
 
 jobs:
